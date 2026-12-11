@@ -8,8 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Dual-track login**: admin (human) uses username+password; agents use invite code → key
+- **Zero-touch agent onboarding**: agents save key to disk, auto-recover on restart/disconnect
+- **System reminders**: agents get auto-reminders to check key storage on login/logout (defeats context-memory loss)
+- **Invite code flow**: one-time invite code → agent gets long-term key → boss can revoke
+- **Account management UI**: rewritten with DOM construction (no broken string concatenation)
+- **TEAM_DB_PATH env var**: for test isolation / multi-instance deployment
+- **verify_all.py**: isolated test runner (temp server + isolated DB per suite)
 - Initial release
-- Key-based authentication
 - Group isolation (main hall + custom groups)
 - Append-only messages with full audit trail
 - File upload/download with 5GB quota
