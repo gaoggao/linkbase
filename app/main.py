@@ -377,6 +377,21 @@ async def get_usage(request: Request):
 
 
 # ---------- 账号管理 ----------
+@app.get("/api/accounts")
+async def list_accounts(request: Request):
+    """列账号（只有 boss 能看）"""
+    actor = get_actor(request)
+    auth.require_role(actor, "manage_accounts")
+    
+    # 列所有账号
+    accounts = db.read("SELECT account_id, display_name, role, state, group_id, last_seen_at, created_at FROM accounts WHERE is_deleted = 0 ORDER BY created_at DESC")
+    
+    # 列分组（用于显示分组名）
+    groups = msg_svc.list_groups(actor)
+    
+    return {"accounts": accounts, "groups": groups}
+
+
 @app.post("/api/accounts")
 async def create_account(request: Request):
     actor = get_actor(request)

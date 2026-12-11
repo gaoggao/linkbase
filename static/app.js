@@ -491,8 +491,190 @@ async function showAdminTab(tab) {
 }
 
 async function loadAdminAccounts(content) {
-  // 简化：直接列账号（需要后端提供 /api/accounts 列表接口，这里先跳过）
-  content.innerHTML = '<p class="muted">账号管理功能开发中...</p>';
+  // 列账号
+  try {
+    const data = await api('/api/accounts');
+    let html = `
+      <div style="margin-bottom: 15px;">
+        <button class="btn-primary" onclick="showCreateAccountForm()">创建账号</button>
+      </div>
+      <table class="admin-table">
+        <tr>
+          <th>显示名</th>
+          <th>角色</th>
+          <th>状态</th>
+          <th>分组</th>
+          <th>最后活跃</th>
+          <th>操作</th>
+        </tr>
+    `;
+    
+    if (data.accounts && data.accounts.length > 0) {
+      data.accounts.forEach(acc => {
+        const groupName = data.groups.find(g => g.group_id === acc.group_id)?.name || '未分组';
+        const statusClass = acc.state === 'active' ? 'status-done' : acc.state === 'readonly' ? 'status-review' : 'status-reverted';
+        const statusLabel = acc.state === 'active' ? '正常' : acc.state === 'readonly' ? '禁言' : '冻结';
+        
+        html += `
+          <tr>
+            <td>${escapeHtml(acc.display_name)}</td>
+            <td>${acc.role}</td>
+            <td><span class="message-status ${statusClass}">${statusLabel}</span></td>
+            <td>${escapeHtml(groupName)}</td>
+            <td>${acc.last_seen_at ? formatTime(acc.last_seen_at) : '从未'}</td>
+            <td>
+              <button class="btn-small" onclick="resetAccountKey('${acc.account_id}', '${escapeHtml(acc.display_name)}')">重置密钥</button>
+              <button class="btn-small" onclick="changeAccountState('${acc.account_id}', '${escapeHtml(acc.display_name}', '${acc.state}')')">改状态</button>
+              <button class="btn-small" onclick="deleteAccount('${acc.account_id}', '${escapeHtml(acc.display_name}')')">删除</button>
+            </td>
+          </tr>
+        `;
+      });
+    } else {
+      html += '<tr><td colspan="6" style="text-align: center; color: #999;">暂无账号</td></tr>';
+    }
+    
+    html += '</table>';
+    content.innerHTML = html;
+  } catch (e) {
+    content.innerHTML = `<p class="error-box">加载失败：${e.message}</p>`;
+  }
+}
+
+function showCreateAccountForm() {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="modal-content" style="width: 500px;">
+      <div class="modal-header">
+        <h2>创建账号</h2>
+        <button class="btn-close" onclick="this.closest('.modal').remove()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>显示名 *</label>
+          <input type="text" id="new-account-name" placeholder="如：Muse">
+        </div>
+        <div class="form-group">
+          <label>角色 *</label>
+          <select id="new-account-role">
+            <option value="member">组员（member）</option>
+            <option value="lead">组长（lead）</option>
+            <option value="boss">老板（boss）</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>分组（可选）</label>
+          <select id="new-account-group">
+            <option value="">未分组</option>
+            ${groups.map(g => `<option value="${g.group_id}">${escapeHtml(g.name)}</option>`).join('')}
+          </select>
+        </div>
+        <button class="btn-primary" onclick="createAccount()">创建</button>
+        <div id="create-account-result" class="result-box" style="display: none;"></div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+}
+
+async function createAccount() {
+  const displayName = document.getElementById('new-account-name').value.trim();
+  const role = document.getElementById('new-account-role').value;
+  const groupId = document.getElementById('new-account-group').value || null;
+  
+  if (!displayName) {
+    alert('请输入显示名');
+    return;
+  }
+  
+  try {
+    const data = await api('/api/accounts', {
+      method: 'POST',
+      body: JSON.stringify({
+        display_name: displayName,
+        role: role,
+        group_id: groupId
+      })
+    });
+    
+    const resultBox = document.getElementById('create-account-result');
+    resultBox.style.display = 'block';
+    resultBox.innerHTML = `
+      <strong>创建成功！</strong><br>
+      显示名：${escapeHtml(data.display_name)}<br>
+      账号 ID：${data.account_id}<br>
+      <strong style="color: #c33;">密钥（只显示一次，请立即保存）：</strong><br>
+      <code style="word-break: break-all;">${data.key}</code><br><br>
+      <button class="btn-secondary" onclick="this.parentElement.parentElement.remove(); loadAdminAccounts(document.getElementById('admin-content'));">关闭</button>
+    `;
+    
+    // 自动下载密钥文件
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `agent_${data.display_name}_key.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    
+  } catch (e) {
+    alert('创建失败：' + e.message);
+  }
+}
+
+async function resetAccountKey(accountId, displayName) {
+  if (!confirm(`确定重置 ${displayName} 的密钥？\n旧密钥会立即失效。`)) return;
+  
+  try {
+    const data = await api(`/api/accounts/${accountId}/reset-key`, {
+      method: 'POST'
+    });
+    
+    alert(`重置成功！\n新密钥：${data.key}\n\n请立即保存！`);
+    
+    // 自动下载密钥文件
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `agent_${displayName}_key_reset.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    
+  } catch (e) {
+    alert('重置失败：' + e.message);
+  }
+}
+
+async function changeAccountState(accountId, displayName, currentState) {
+  const newState = prompt(`当前状态：${currentState}\n\n输入新状态：\n- active（正常）\n- readonly（禁言）\n- frozen（冻结）`);
+  if (!newState) return;
+  
+  try {
+    await api(`/api/accounts/${accountId}/state`, {
+      method: 'PATCH',
+      body: JSON.stringify({ state: newState })
+    });
+    
+    alert('状态已更改');
+    loadAdminAccounts(document.getElementById('admin-content'));
+    
+  } catch (e) {
+    alert('更改失败：' + e.message);
+  }
+}
+
+async function deleteAccount(accountId, displayName) {
+  if (!confirm(`确定删除 ${displayName}？\n此操作不可恢复！`)) return;
+  
+  try {
+    // 注意：当前 API 没有删除账号的端点，需要先实现
+    alert('删除功能开发中...');
+    
+  } catch (e) {
+    alert('删除失败：' + e.message);
+  }
 }
 
 async function loadAdminAudit(content) {
