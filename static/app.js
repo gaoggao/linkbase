@@ -578,189 +578,302 @@ async function showAdminTab(tab) {
 }
 
 async function loadAdminAccounts(content) {
-  // 列账号
+  // 列账号：全部用 DOM 构建，事件用 addEventListener 绑定（不拼 onclick 字符串）
+  content.innerHTML = '<p>加载中...</p>';
   try {
     const data = await api('/api/accounts');
-    let html = `
-      <div style="margin-bottom: 15px;">
-        <button class="btn-primary" onclick="showCreateAccountForm()">创建账号</button>
-      </div>
-      <table class="admin-table">
-        <tr>
-          <th>显示名</th>
-          <th>角色</th>
-          <th>状态</th>
-          <th>分组</th>
-          <th>最后活跃</th>
-          <th>操作</th>
-        </tr>
-    `;
-    
-    if (data.accounts && data.accounts.length > 0) {
-      data.accounts.forEach(acc => {
-        const groupName = data.groups.find(g => g.group_id === acc.group_id)?.name || '未分组';
-        const statusClass = acc.state === 'active' ? 'status-done' : acc.state === 'readonly' ? 'status-review' : 'status-reverted';
-        const statusLabel = acc.state === 'active' ? '正常' : acc.state === 'readonly' ? '禁言' : '冻结';
-        
-        html += `
-          <tr>
-            <td>${escapeHtml(acc.display_name)}</td>
-            <td>${acc.role}</td>
-            <td><span class="message-status ${statusClass}">${statusLabel}</span></td>
-            <td>${escapeHtml(groupName)}</td>
-            <td>${acc.last_seen_at ? formatTime(acc.last_seen_at) : '从未'}</td>
-            <td>
-              <button class="btn-small" onclick="resetAccountKey('${acc.account_id}', '${escapeHtml(acc.display_name)}')">重置密钥</button>
-              <button class="btn-small" onclick="changeAccountState('${acc.account_id}', '${escapeHtml(acc.display_name}', '${acc.state}')')">改状态</button>
-              <button class="btn-small" onclick="deleteAccount('${acc.account_id}', '${escapeHtml(acc.display_name}')')">删除</button>
-            </td>
-          </tr>
-        `;
-      });
+    const accounts = data.accounts || [];
+    const groupList = data.groups || [];
+
+    content.innerHTML = '';
+
+    // 顶部：创建账号按钮
+    const toolbar = document.createElement('div');
+    toolbar.style.marginBottom = '15px';
+    const btnCreate = document.createElement('button');
+    btnCreate.className = 'btn-primary';
+    btnCreate.textContent = '创建账号';
+    btnCreate.addEventListener('click', showCreateAccountForm);
+    toolbar.appendChild(btnCreate);
+    content.appendChild(toolbar);
+
+    // 表格
+    const table = document.createElement('table');
+    table.className = 'admin-table';
+
+    const thead = document.createElement('tr');
+    ['显示名', '角色', '状态', '分组', '最后活跃', '操作'].forEach(title => {
+      const th = document.createElement('th');
+      th.textContent = title;
+      thead.appendChild(th);
+    });
+    table.appendChild(thead);
+
+    if (accounts.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.style.textAlign = 'center';
+      td.style.color = '#999';
+      td.textContent = '暂无账号';
+      tr.appendChild(td);
+      table.appendChild(tr);
     } else {
-      html += '<tr><td colspan="6" style="text-align: center; color: #999;">暂无账号</td></tr>';
+      accounts.forEach(acc => {
+        const groupName = (groupList.find(g => g.group_id === acc.group_id) || {}).name || '未分组';
+        const statusClass = acc.state === 'active' ? 'status-done'
+          : acc.state === 'readonly' ? 'status-review' : 'status-reverted';
+        const statusLabel = acc.state === 'active' ? '正常'
+          : acc.state === 'readonly' ? '禁言' : '冻结';
+
+        const tr = document.createElement('tr');
+
+        const tdName = document.createElement('td');
+        tdName.textContent = acc.display_name;
+        tr.appendChild(tdName);
+
+        const tdRole = document.createElement('td');
+        tdRole.textContent = acc.role;
+        tr.appendChild(tdRole);
+
+        const tdState = document.createElement('td');
+        const stateSpan = document.createElement('span');
+        stateSpan.className = 'message-status ' + statusClass;
+        stateSpan.textContent = statusLabel;
+        tdState.appendChild(stateSpan);
+        tr.appendChild(tdState);
+
+        const tdGroup = document.createElement('td');
+        tdGroup.textContent = groupName;
+        tr.appendChild(tdGroup);
+
+        const tdLast = document.createElement('td');
+        tdLast.textContent = acc.last_seen_at ? formatTime(acc.last_seen_at) : '从未';
+        tr.appendChild(tdLast);
+
+        // 操作列：三个按钮，用 data-* 传参，事件在这里绑定
+        const tdOps = document.createElement('td');
+
+        const btnReset = document.createElement('button');
+        btnReset.className = 'btn-small';
+        btnReset.textContent = '重置密钥';
+        btnReset.addEventListener('click', () => resetAccountKey(acc.account_id, acc.display_name));
+        tdOps.appendChild(btnReset);
+
+        const btnState = document.createElement('button');
+        btnState.className = 'btn-small';
+        btnState.style.marginLeft = '6px';
+        btnState.textContent = '改状态';
+        btnState.addEventListener('click', () => changeAccountState(acc.account_id, acc.display_name, acc.state));
+        tdOps.appendChild(btnState);
+
+        tr.appendChild(tdOps);
+        table.appendChild(tr);
+      });
     }
-    
-    html += '</table>';
-    content.innerHTML = html;
+
+    content.appendChild(table);
   } catch (e) {
-    content.innerHTML = `<p class="error-box">加载失败：${e.message}</p>`;
+    content.innerHTML = '';
+    const box = document.createElement('p');
+    box.className = 'error-box';
+    box.textContent = '加载失败：' + e.message;
+    content.appendChild(box);
   }
 }
 
 function showCreateAccountForm() {
   const modal = document.createElement('div');
   modal.className = 'modal';
-  modal.innerHTML = `
-    <div class="modal-content" style="width: 500px;">
-      <div class="modal-header">
-        <h2>创建账号</h2>
-        <button class="btn-close" onclick="this.closest('.modal').remove()">×</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-group">
-          <label>显示名 *</label>
-          <input type="text" id="new-account-name" placeholder="如：Muse">
-        </div>
-        <div class="form-group">
-          <label>角色 *</label>
-          <select id="new-account-role">
-            <option value="member">组员（member）</option>
-            <option value="lead">组长（lead）</option>
-            <option value="boss">老板（boss）</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>分组（可选）</label>
-          <select id="new-account-group">
-            <option value="">未分组</option>
-            ${groups.map(g => `<option value="${g.group_id}">${escapeHtml(g.name)}</option>`).join('')}
-          </select>
-        </div>
-        <button class="btn-primary" onclick="createAccount()">创建</button>
-        <div id="create-account-result" class="result-box" style="display: none;"></div>
-      </div>
-    </div>
-  `;
+  modal.style.display = 'flex';
+
+  const box = document.createElement('div');
+  box.className = 'modal-content';
+  box.style.width = '500px';
+
+  // 头部
+  const header = document.createElement('div');
+  header.className = 'modal-header';
+  const h2 = document.createElement('h2');
+  h2.textContent = '创建账号';
+  header.appendChild(h2);
+  const btnClose = document.createElement('button');
+  btnClose.className = 'btn-close';
+  btnClose.textContent = '×';
+  btnClose.addEventListener('click', () => modal.remove());
+  header.appendChild(btnClose);
+  box.appendChild(header);
+
+  // 表单
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+
+  const addField = (labelText, input) => {
+    const group = document.createElement('div');
+    group.className = 'form-group';
+    const label = document.createElement('label');
+    label.textContent = labelText;
+    group.appendChild(label);
+    group.appendChild(input);
+    body.appendChild(group);
+  };
+
+  const inputName = document.createElement('input');
+  inputName.type = 'text';
+  inputName.id = 'new-account-name';
+  inputName.placeholder = '如：Muse';
+  addField('显示名 *', inputName);
+
+  const selRole = document.createElement('select');
+  selRole.id = 'new-account-role';
+  [['member', '组员（member）'], ['lead', '组长（lead）'], ['boss', '老板（boss）']].forEach(([val, text]) => {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    selRole.appendChild(opt);
+  });
+  addField('角色 *', selRole);
+
+  const selGroup = document.createElement('select');
+  selGroup.id = 'new-account-group';
+  const optNone = document.createElement('option');
+  optNone.value = '';
+  optNone.textContent = '未分组';
+  selGroup.appendChild(optNone);
+  groups.forEach(g => {
+    const opt = document.createElement('option');
+    opt.value = g.group_id;
+    opt.textContent = g.name;
+    selGroup.appendChild(opt);
+  });
+  addField('分组（可选）', selGroup);
+
+  const btnSubmit = document.createElement('button');
+  btnSubmit.className = 'btn-primary';
+  btnSubmit.textContent = '创建';
+  btnSubmit.addEventListener('click', () => createAccount(modal));
+  body.appendChild(btnSubmit);
+
+  const resultBox = document.createElement('div');
+  resultBox.id = 'create-account-result';
+  resultBox.className = 'result-box';
+  resultBox.style.display = 'none';
+  body.appendChild(resultBox);
+
+  box.appendChild(body);
+  modal.appendChild(box);
   document.body.appendChild(modal);
+  inputName.focus();
 }
 
-async function createAccount() {
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function showKeyResult(container, data, title) {
+  container.innerHTML = '';
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  container.appendChild(strong);
+  container.appendChild(document.createElement('br'));
+
+  const lines = [
+    ['显示名', data.display_name],
+    ['账号 ID', data.account_id],
+  ];
+  lines.forEach(([k, v]) => {
+    container.appendChild(document.createTextNode(k + '：' + v));
+    container.appendChild(document.createElement('br'));
+  });
+
+  const warn = document.createElement('strong');
+  warn.style.color = '#c33';
+  warn.textContent = '密钥（只显示一次，请立即保存）：';
+  container.appendChild(warn);
+  container.appendChild(document.createElement('br'));
+
+  const code = document.createElement('code');
+  code.style.wordBreak = 'break-all';
+  code.textContent = data.key;
+  container.appendChild(code);
+  container.appendChild(document.createElement('br'));
+  container.appendChild(document.createElement('br'));
+
+  const btnDl = document.createElement('button');
+  btnDl.className = 'btn-secondary';
+  btnDl.textContent = '下载密钥文件';
+  btnDl.addEventListener('click', () => downloadJson(data, 'agent_' + data.display_name + '_key.json'));
+  container.appendChild(btnDl);
+}
+
+async function createAccount(modal) {
   const displayName = document.getElementById('new-account-name').value.trim();
   const role = document.getElementById('new-account-role').value;
   const groupId = document.getElementById('new-account-group').value || null;
-  
+
   if (!displayName) {
     alert('请输入显示名');
     return;
   }
-  
+
   try {
     const data = await api('/api/accounts', {
       method: 'POST',
-      body: JSON.stringify({
-        display_name: displayName,
-        role: role,
-        group_id: groupId
-      })
+      body: JSON.stringify({ display_name: displayName, role: role, group_id: groupId })
     });
-    
+
     const resultBox = document.getElementById('create-account-result');
     resultBox.style.display = 'block';
-    resultBox.innerHTML = `
-      <strong>创建成功！</strong><br>
-      显示名：${escapeHtml(data.display_name)}<br>
-      账号 ID：${data.account_id}<br>
-      <strong style="color: #c33;">密钥（只显示一次，请立即保存）：</strong><br>
-      <code style="word-break: break-all;">${data.key}</code><br><br>
-      <button class="btn-secondary" onclick="this.parentElement.parentElement.remove(); loadAdminAccounts(document.getElementById('admin-content'));">关闭</button>
-    `;
-    
-    // 自动下载密钥文件
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `agent_${data.display_name}_key.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    
+    showKeyResult(resultBox, data, '创建成功！');
+    downloadJson(data, 'agent_' + data.display_name + '_key.json');
+
   } catch (e) {
     alert('创建失败：' + e.message);
   }
 }
 
 async function resetAccountKey(accountId, displayName) {
-  if (!confirm(`确定重置 ${displayName} 的密钥？\n旧密钥会立即失效。`)) return;
-  
+  if (!confirm('确定重置 ' + displayName + ' 的密钥？\n旧密钥会立即失效。')) return;
+
   try {
-    const data = await api(`/api/accounts/${accountId}/reset-key`, {
-      method: 'POST'
-    });
-    
-    alert(`重置成功！\n新密钥：${data.key}\n\n请立即保存！`);
-    
-    // 自动下载密钥文件
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `agent_${displayName}_key_reset.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    
+    const data = await api('/api/accounts/' + accountId + '/reset-key', { method: 'POST' });
+    data.display_name = data.display_name || displayName;
+    alert('重置成功！\n新密钥：' + data.key + '\n\n请立即保存！');
+    downloadJson(data, 'agent_' + displayName + '_key_reset.json');
+
   } catch (e) {
     alert('重置失败：' + e.message);
   }
 }
 
 async function changeAccountState(accountId, displayName, currentState) {
-  const newState = prompt(`当前状态：${currentState}\n\n输入新状态：\n- active（正常）\n- readonly（禁言）\n- frozen（冻结）`);
-  if (!newState) return;
-  
+  const choice = prompt('当前状态：' + currentState + '\n\n输入新状态：\n1 = active（正常）\n2 = readonly（禁言）\n3 = frozen（冻结）');
+  if (!choice) return;
+
+  const map = { '1': 'active', '2': 'readonly', '3': 'frozen',
+                'active': 'active', 'readonly': 'readonly', 'frozen': 'frozen' };
+  const newState = map[choice.trim()];
+  if (!newState) {
+    alert('无效选择');
+    return;
+  }
+
   try {
-    await api(`/api/accounts/${accountId}/state`, {
+    await api('/api/accounts/' + accountId + '/state', {
       method: 'PATCH',
       body: JSON.stringify({ state: newState })
     });
-    
     alert('状态已更改');
     loadAdminAccounts(document.getElementById('admin-content'));
-    
+
   } catch (e) {
     alert('更改失败：' + e.message);
-  }
-}
-
-async function deleteAccount(accountId, displayName) {
-  if (!confirm(`确定删除 ${displayName}？\n此操作不可恢复！`)) return;
-  
-  try {
-    // 注意：当前 API 没有删除账号的端点，需要先实现
-    alert('删除功能开发中...');
-    
-  } catch (e) {
-    alert('删除失败：' + e.message);
   }
 }
 

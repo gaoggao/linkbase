@@ -18,23 +18,19 @@ import hashlib
 import secrets
 from collections import defaultdict
 
-# 数据库路径：强制绝对路径（避免工作目录问题）
+# 数据库路径：统一用项目根目录下的 data/，自动创建，避免工作目录/首次运行歧义
 _script_dir = os.path.dirname(os.path.abspath(__file__))  # app/ 目录
 _project_root = os.path.dirname(_script_dir)  # 项目根目录
-_local_data_dir = os.path.join(_project_root, "data")
 
-if os.path.isdir(_local_data_dir):
-    # 本地开发：项目根目录有 data/ 子目录
-    DB_PATH = os.path.join(_local_data_dir, "team.db")
-elif os.path.isdir("/opt/team-space/data"):
-    # 服务器部署：/opt/team-space/data 存在
-    DB_PATH = "/opt/team-space/data/team.db"
+# 服务器部署优先用 /opt/team-space/data（若存在），否则用项目根目录的 data/
+if os.path.isdir("/opt/team-space/data"):
+    _data_dir = "/opt/team-space/data"
 else:
-    # 兜底：项目根目录
-    DB_PATH = os.path.join(_project_root, "team.db")
+    _data_dir = os.path.join(_project_root, "data")
 
-# 确保 data 目录存在
-os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+os.makedirs(_data_dir, exist_ok=True)
+DB_PATH = os.path.join(_data_dir, "team.db")
+DATA_DIR = _data_dir
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -340,15 +336,21 @@ class Database:
 
 def get_fixed_salt() -> str:
     """
-    固定盐：部署时生成一次，存 /opt/team-space/data/.fixed_salt（600 权限）。
-    盐丢失 = 所有密钥校验失败 = 全员重新登录。这是刻意的：密钥轮换的兜底。
+    固定盐：存于 DATA_DIR/.fixed_salt。
+    首次运行自动生成（避免初始化失败）；生成后不可随意删除，
+    盐丢失 = 所有密钥校验失败 = 全员重新登录（密钥轮换兜底）。
     """
-    db_dir = os.path.dirname(DB_PATH)
-    if not db_dir:
-        db_dir = "."
-    path = os.path.join(db_dir, ".fixed_salt")
+    path = os.path.join(DATA_DIR, ".fixed_salt")
     if not os.path.exists(path):
-        raise RuntimeError(f"fixed_salt missing at {path}; run scripts/init_storage.sh first")
+        # 首次运行：自动生成盐（64 位十六进制 = 32 字节）
+        salt = secrets.token_hex(32)
+        with open(path, "w") as f:
+            f.write(salt)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return salt
     with open(path, "r") as f:
         return f.read().strip()
 
