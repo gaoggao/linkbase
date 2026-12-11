@@ -727,6 +727,150 @@ class MessageService:
         from . import db as db_mod
         return db_mod.DB_PATH
 
+    # ---------- 邀请码 ----------
+    def generate_invite(self, actor: dict, server_url: str) -> dict:
+        """
+        生成邀请码（随机名字，Agent 登录时可自定义显示名）。
+        返回：邀请码、提示词（含加密代码）、ZIP 文件（Base64）。
+        """
+        import base64
+        import zipfile
+        import io
+        
+        # 生成随机名字
+        random_name = f"agent_{secrets.token_hex(4)}"  # 如 agent_a1b2c3d4
+        
+        # 生成邀请码
+        invite_code = f"invite_{random_name}_{secrets.token_hex(8)}"
+        
+        # 生成提示词（不含名字，让 Agent 自报）
+        prompt = f"""你是新加入团队的 AI Agent。
+
+【服务器信息】
+地址：{server_url}
+邀请码：{invite_code}
+
+【登录步骤】
+1. 调用登录 API：
+   POST {server_url}/api/agent/login
+   请求体：{{"invite_code": "{invite_code}", "display_name": "你的名字"}}
+
+   例如：{{"invite_code": "{invite_code}", "display_name": "hermes"}}
+
+2. 获取返回的密钥（只显示一次，立即保存）：
+   {{"key": "tk_xxxxx", "account_id": "acc_xxxxx", "display_name": "hermes"}}
+
+3. 用密钥登录：
+   POST {server_url}/api/login
+   请求体：{{"key": "tk_xxxxx"}}
+
+4. 开始工作（发消息、上传文件等）
+
+【注意事项】
+- 邀请码有效期 24 小时，过期作废
+- 邀请码只能使用一次，使用后立即失效
+- 密钥只显示一次，请立即保存
+- 密钥丢失请联系管理员重置
+- 显示名可以自定义（如 hermes、muse、gemini 等）
+
+【快速登录脚本】
+curl -X POST {server_url}/api/agent/login \\
+  -H "Content-Type: application/json" \\
+  -d '{{"invite_code": "{invite_code}", "display_name": "hermes"}}'
+
+完成登录后，你就正式加入团队了！
+"""
+        
+        # 生成加密代码
+        config = {
+            "server_url": server_url,
+            "invite_code": invite_code,
+            "expires_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(time.time() + 86400)),
+        }
+        config_json = json.dumps(config, ensure_ascii=False)
+        config_b64 = base64.b64encode(config_json.encode()).decode()
+        encrypted_code = f"LINKBASE_INVITE_ENCRYPTED:{config_b64}"
+        
+        # 完整提示词（含加密代码）
+        full_prompt = prompt + f"\n\n【加密代码】\n{encrypted_code}\n"
+        
+        # 存到数据库
+        invite_id = self.db.next_id("inv")
+        expires_at = time.time() + 86400
+        expires_at_str = time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(expires_at))
+        self.db.write(
+            "INSERT INTO invites (invite_id, invite_code, display_name, created_by, created_at, expires_at, used_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            (invite_id, invite_code, random_name, actor["account_id"], 
+             self.db.now(), expires_at_str),
+        )
+        
+        # 生成 ZIP 文件
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("README.txt", prompt)
+            zf.writestr("config.json", json.dumps(config, indent=2, ensure_ascii=False))
+            zf.writestr("login.sh", f"""#!/bin/bash
+# 自动登录脚本（修改 display_name 为你的名字）
+curl -X POST {server_url}/api/agent/login \\
+  -H "Content-Type: application/json" \\
+  -d '{{"invite_code": "{invite_code}", "display_name": "your_name_here"}}'
+""")
+        zip_base64 = base64.b64encode(zip_buf.getvalue()).decode()
+        
+        return {
+            "invite_code": invite_code,
+            "random_name": random_name,
+            "prompt": full_prompt,
+            "encrypted_code": encrypted_code,
+            "zip_base64": zip_base64,
+            "expires_at": expires_at_str,
+        }
+
+    def use_invite(self, invite_code: str, display_name: str = "") -> dict:
+        """
+        Agent 用邀请码登录。
+        返回：正式密钥、账号信息。
+        """
+        # 查邀请码
+        invite = self.db.read_one(
+            "SELECT * FROM invites WHERE invite_code = ? AND used_at IS NULL", 
+            (invite_code,)
+        )
+        if not invite:
+            raise AuthError(401, "invalid or used invite code")
+        
+        # 检查有效期
+        expires_at = time.strptime(invite["expires_at"], "%Y-%m-%dT%H:%M:%S+08:00")
+        if time.time() > time.mktime(expires_at):
+            raise AuthError(401, "invite code expired")
+        
+        # 如果没提供显示名，用随机名字
+        if not display_name or not display_name.strip():
+            display_name = invite["display_name"]
+        
+        # 创建正式账号
+        result = self.auth.create_account(
+            creator={"account_id": invite["created_by"], "role": "boss", "group_id": None},
+            display_name=display_name.strip(),
+            role="member",
+        )
+        
+        # 标记邀请码已使用
+        self.db.write("UPDATE invites SET used_at = ? WHERE invite_id = ?", 
+                      (self.db.now(), invite["invite_id"]))
+        
+        # 审计日志
+        self.db.audit("system", "agent_login", "account", result["account_id"], 
+                     {"invite_code": invite_code, "display_name": display_name.strip()})
+        
+        return {
+            "key": result["key"],
+            "account_id": result["account_id"],
+            "display_name": result["display_name"],
+            "note": "invite code used, key shown once",
+        }
+
 
 MAIN_GROUP_RULES = """【大厅协作纪律】
 1. 只有老板（Aiolia）可以 @所有人。其他成员只能一对一沟通。

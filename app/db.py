@@ -160,6 +160,18 @@ CREATE TABLE IF NOT EXISTS account_read_state (
   last_read_seq INTEGER NOT NULL DEFAULT 0,
   updated_at    TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS invites (
+  invite_id     TEXT PRIMARY KEY,
+  invite_code   TEXT NOT NULL UNIQUE,
+  display_name  TEXT NOT NULL,
+  created_by    TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  used_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_invites_code ON invites(invite_code);
+CREATE INDEX IF NOT EXISTS idx_invites_expires ON invites(expires_at);
 """
 
 # 只追加表的兜底触发器：

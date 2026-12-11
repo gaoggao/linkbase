@@ -66,6 +66,7 @@ function showMain() {
   document.getElementById('user-name').textContent = currentUser.display_name;
   // 按角色显示按钮
   document.getElementById('btn-create-group').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
+  document.getElementById('btn-add-agent').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   document.getElementById('btn-admin').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   loadGroups();
   loadUnread();
@@ -240,6 +241,92 @@ async function createGroup(name, rules) {
   } catch (e) {
     alert('创建失败：' + e.message);
   }
+}
+
+// ---------- 邀请码（加入 Agent） ----------
+function showCreateInvite() {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="modal-content" style="width: 700px;">
+      <div class="modal-header">
+        <h2>加入 Agent</h2>
+        <button class="btn-close" onclick="this.closest('.modal').remove()">×</button>
+      </div>
+      <div class="modal-body">
+        <p style="color: #666; margin-bottom: 15px;">
+          点击"生成邀请码"，系统会自动生成邀请码和提示词。<br>
+          Agent 加入后可以自定义显示名（如 hermes、muse 等）。
+        </p>
+        <button class="btn-primary" onclick="createInvite()">生成邀请码</button>
+        <div id="invite-result" class="result-box" style="display: none;"></div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+}
+
+async function createInvite() {
+  try {
+    const data = await api('/api/invites', {
+      method: 'POST',
+      body: JSON.stringify({})  // 不需要参数
+    });
+    
+    const resultBox = document.getElementById('invite-result');
+    resultBox.style.display = 'block';
+    resultBox.innerHTML = `
+      <strong>邀请码生成成功！</strong><br><br>
+      
+      <strong>一键复制（推荐）</strong><br>
+      <small>整段复制（含加密代码），发给 Agent</small><br>
+      <textarea readonly style="width: 100%; height: 300px; font-family: monospace; font-size: 12px; margin: 10px 0; background: #f9f9f9;">${escapeHtml(data.prompt)}</textarea><br>
+      <button class="btn-primary" onclick="copyInvitePrompt()" style="font-size: 16px; padding: 12px 24px;">📋 一键复制提示词</button><br><br>
+      
+      <strong>或下载加密文档（可选）</strong><br>
+      <small>包含：README.txt、config.json、login.sh</small><br>
+      <button class="btn-secondary" onclick="downloadInviteZip()">📦 下载 ZIP 文件</button><br><br>
+      
+      <strong>邀请码：</strong><code>${data.invite_code}</code><br>
+      <strong>有效期：</strong>${data.expires_at}<br>
+      <strong>提示：</strong>Agent 登录时可以自定义显示名（如 hermes、muse）<br><br>
+      
+      <button class="btn-secondary" onclick="this.parentElement.parentElement.remove();">关闭</button>
+    `;
+    
+    // 保存到全局变量
+    window.lastInviteData = data;
+    
+  } catch (e) {
+    alert('生成失败：' + e.message);
+  }
+}
+
+function copyInvitePrompt() {
+  navigator.clipboard.writeText(window.lastInviteData.prompt).then(() => {
+    alert('✅ 提示词已复制到剪贴板！\n\n请整段发给你的 Agent（含加密代码）。\n\nAgent 登录时可以自定义显示名。');
+  }).catch(() => {
+    // 降级方案：选中文本
+    const textarea = document.querySelector('#invite-result textarea');
+    textarea.select();
+    document.execCommand('copy');
+    alert('✅ 提示词已复制到剪贴板！');
+  });
+}
+
+function downloadInviteZip() {
+  const zipBytes = atob(window.lastInviteData.zip_base64);
+  const bytes = new Uint8Array(zipBytes.length);
+  for (let i = 0; i < zipBytes.length; i++) {
+    bytes[i] = zipBytes.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: 'application/zip' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'invite_agent.zip';
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 // ---------- 消息 ----------

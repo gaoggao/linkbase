@@ -63,7 +63,10 @@
         <aside class="sidebar">
           <div class="sidebar-header">
             <h3>分组</h3>
-            <button class="btn-small" onclick="showCreateGroup()" id="btn-create-group" style="display:none;">+ 新建</button>
+            <div>
+              <button class="btn-small" onclick="showCreateGroup()" id="btn-create-group" style="display:none;">+ 新建</button>
+              <button class="btn-small" onclick="showCreateInvite()" id="btn-add-agent" style="display:none;">+ 加入 Agent</button>
+            </div>
           </div>
           <div id="group-list" class="group-list"></div>
           <div class="sidebar-footer">

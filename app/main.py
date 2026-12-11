@@ -51,6 +51,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .db import Database
 from .auth import AuthService, AuthError, ROLE_MATRIX
 from .services import MessageService, FileCleanupService, STATUS_LABELS, MAIN_GROUP_ID
+from .config import get_server_url
 
 app = FastAPI(title="Team Space", version="1.0.0", docs_url=None, redoc_url=None)
 
@@ -390,6 +391,30 @@ async def list_accounts(request: Request):
     groups = msg_svc.list_groups(actor)
     
     return {"accounts": accounts, "groups": groups}
+
+
+@app.post("/api/invites")
+async def create_invite(request: Request):
+    """生成邀请码（只有 boss 能生成）"""
+    actor = get_actor(request)
+    auth.require_role(actor, "manage_accounts")
+    
+    # 自动获取服务器地址（优先级：环境变量 > 请求头 > 默认值）
+    server_url = get_server_url(request)
+    
+    result = msg_svc.generate_invite(actor, server_url)
+    return json_ok(result, 201)
+
+
+@app.post("/api/agent/login")
+async def agent_login(request: Request):
+    """Agent 用邀请码登录（支持自定义显示名）"""
+    body = await request.json()
+    invite_code = body.get("invite_code", "")
+    display_name = body.get("display_name", "").strip()
+    
+    result = msg_svc.use_invite(invite_code, display_name)
+    return json_ok(result)
 
 
 @app.post("/api/accounts")
