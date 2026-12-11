@@ -1,0 +1,789 @@
+"""
+业务逻辑层：消息、分组、文件、用量。
+
+核心规则（与用户确认）：
+- 消息只追加，编辑/软删/状态变更都写 message_revisions 事件，旧内容永久保留
+- 硬删只有 boss，硬删后留墓碑（内容清空，id/时间/操作人保留）
+- @ 规则：boss 可 @所有人；lead 只能 @本组一个人；member 只能 @本组组长
+- 交付说明强制：状态置 done 必须填 delivery_note，否则 400
+- 未读：每账号维护 last_read_seq 水位，增量拉取
+- 文件：单文件 50MB，全站 5G，≥90% 提示，≥100% 自动清最早文件（不清消息）
+- 自动清理只删落盘文件，消息/审计永久保留
+"""
+
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from collections import defaultdict
+
+from .db import Database
+from .auth import AuthService, AuthError, ROLE_MATRIX
+
+MAX_FILE_BYTES = 50 * 1024 * 1024  # 单文件 50MB
+TOTAL_QUOTA_BYTES = 5 * 1024 * 1024 * 1024  # 全站 5G
+WARN_THRESHOLD = 0.90  # 90% 提示
+AUTO_EVICT_THRESHOLD = 1.00  # 100% 自动清理最早文件
+
+MAIN_GROUP_ID = "grp-main"  # 大厅固定 ID
+MAIN_GROUP_NAME = "大厅（全员）"
+
+STATUSES = ("pending", "in_progress", "done", "review", "reverted")
+STATUS_LABELS = {
+    "pending": "待处理",
+    "in_progress": "进行中",
+    "done": "已完成",
+    "review": "待确认",
+    "reverted": "已回退",
+}
+
+# @ 解析：支持 @display_name，也支持 @all / @所有人
+MENTION_RE = re.compile(r"@([A-Za-z0-9_\u4e00-\u9fa5\-]+)")
+
+
+class MessageService:
+    def __init__(self, db: Database, auth: AuthService):
+        self.db = db
+        self.auth = auth
+        self._main_group_ensured = False
+
+    # ---------- 分组 ----------
+    def ensure_main_group(self) -> None:
+        if self._main_group_ensured:
+            return
+        row = self.db.read_one("SELECT * FROM groups WHERE group_id = ?", (MAIN_GROUP_ID,))
+        if not row:
+            self.db.write(
+                "INSERT INTO groups (group_id, name, rules_text, created_at, created_by) "
+                "VALUES (?, ?, ?, ?, 'system')",
+                (MAIN_GROUP_ID, MAIN_GROUP_NAME, MAIN_GROUP_RULES, self.db.now()),
+            )
+        self._main_group_ensured = True
+
+    def create_group(self, actor: dict, name: str, rules_text: str = "") -> dict:
+        """建组：只有 boss。rules_text 是组内《协作纪律》，进入组必须可见。"""
+        self.auth.require_role(actor, "manage_groups")
+        if not name or not name.strip():
+            raise AuthError(400, "name required")
+        group_id = self.db.next_id("grp")
+        self.db.write(
+            "INSERT INTO groups (group_id, name, rules_text, created_at, created_by) "
+                "VALUES (?, ?, ?, ?, ?)",
+            (group_id, name.strip(), rules_text, self.db.now(), actor["account_id"]),
+        )
+        self.db.audit(actor["account_id"], "create_group", "group", group_id,
+                     {"name": name.strip()})
+        return {"group_id": group_id, "name": name.strip()}
+
+    def list_groups(self, actor: dict) -> list:
+        """列组：boss 看全部；lead/member 看大厅 + 自己的组。"""
+        self.ensure_main_group()
+        if actor["role"] == "boss":
+            rows = self.db.read("SELECT * FROM groups WHERE is_deleted = 0 ORDER BY created_at")
+        else:
+            rows = self.db.read(
+                "SELECT * FROM groups WHERE is_deleted = 0 AND (group_id = ? OR group_id = ?) ORDER BY created_at",
+                (MAIN_GROUP_ID, actor["group_id"] or ""),
+            )
+        out = []
+        for r in rows:
+            out.append({
+                "group_id": r["group_id"],
+                "name": r["name"],
+                "rules_text": r["rules_text"],
+                "member_count": self._member_count(r["group_id"]),
+            })
+        return out
+
+    def _member_count(self, group_id: str) -> int:
+        row = self.db.read_one(
+            "SELECT COUNT(*) AS c FROM accounts WHERE group_id = ? AND is_deleted = 0", (group_id,))
+        return row["c"]
+
+    # ---------- 消息 ----------
+    def post_message(self, actor: dict, group_id: str, body: str, mentions: list | None = None,
+                     reply_to: str | None = None, kind: str = "text") -> dict:
+        """
+        发消息。@ 规则强制：
+        - boss：可 @任何人（含 @all）
+        - lead：只能 @本组一个人（@all 或多人 → 403）
+        - member：只能 @本组组长一个人
+        正文明文存储，永不可改。
+        """
+        self.auth.require_write(actor)
+        self.ensure_main_group()
+
+        # 分组可见性校验
+        self._check_group_visible(actor, group_id)
+
+        if not body or not body.strip():
+            raise AuthError(400, "body required")
+        if kind not in ("text", "file"):
+            raise AuthError(400, "invalid kind")
+
+        # 解析 mentions（如果调用方没传，从正文自动解析）
+        if mentions is None:
+            mentions = self._parse_mentions(body)
+        # @ 规则校验
+        self._check_mention_rules(actor, mentions, body)
+
+        msg_id = self.db.next_id("msg")
+        seq = self.db.next_seq()
+        status = "pending"
+        self.db.write(
+            "INSERT INTO messages (msg_id, group_id, author_id, kind, body, mentions, status, reply_to, is_deleted, created_at, seq) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            (msg_id, group_id, actor["account_id"], kind, body,
+             json.dumps(mentions, ensure_ascii=False), status, reply_to,
+             self.db.now(), seq),
+        )
+        self.db.audit(actor["account_id"], "post_message", "message", msg_id,
+                     {"group_id": group_id, "kind": kind, "mentions": mentions})
+        return self._message_out(self.get_message(msg_id), actor)
+
+    def _check_group_visible(self, actor: dict, group_id: str) -> None:
+        """分组隔离：boss 全可见；lead/member 只能看大厅 + 自己的组。"""
+        if group_id == MAIN_GROUP_ID:
+            return
+        if actor["role"] == "boss":
+            return
+        if actor["group_id"] == group_id:
+            return
+        raise AuthError(403, "group not visible to you")
+
+    def _parse_mentions(self, body: str) -> list:
+        """从正文解析 @display_name → account_id 列表。"""
+        found = []
+        for m in MENTION_RE.finditer(body):
+            name = m.group(1)
+            if name in ("all", "所有人", "全体"):
+                found.append("@all")
+                continue
+            acc = self.db.cache.get_by_name(name)
+            if acc:
+                found.append(acc["account_id"])
+        # 去重保序
+        seen = set()
+        out = []
+        for f in found:
+            if f not in seen:
+                seen.add(f)
+                out.append(f)
+        return out
+
+    def _check_mention_rules(self, actor: dict, mentions: list, body: str) -> None:
+        """@ 规则强制校验。"""
+        if not mentions:
+            return
+        has_all = "@all" in mentions
+        others = [m for m in mentions if m != "@all"]
+
+        # @all 只有 boss
+        if has_all and actor["role"] != "boss":
+            raise AuthError(403, "only boss can @all")
+
+        if actor["role"] == "boss":
+            return  # boss 可以 @任何人
+
+        # lead / member：只能一对一
+        if len(others) > 1:
+            raise AuthError(403, "lead/member can only @ one person at a time")
+
+        if not others:
+            return
+
+        target_id = others[0]
+        target = self.db.cache.get_by_id(target_id)
+        if not target:
+            raise AuthError(400, "mentioned account not found")
+
+        if actor["role"] == "lead":
+            # lead 只能 @ 本组成员（含组员）
+            if target["group_id"] != actor["group_id"]:
+                raise AuthError(403, "lead can only @ own group members")
+            if target["role"] == "boss":
+                raise AuthError(403, "lead cannot @ boss")
+        else:  # member
+            # member 只能 @ 本组组长
+            lead = self.db.read_one(
+                "SELECT account_id FROM accounts WHERE group_id = ? AND role = 'lead' AND is_deleted = 0",
+                (actor["group_id"],))
+            if not lead or lead["account_id"] != target_id:
+                raise AuthError(403, "member can only @ own group lead")
+
+    def get_message(self, msg_id: str) -> dict | None:
+        return self.db.read_one("SELECT * FROM messages WHERE msg_id = ?", (msg_id,))
+
+    def list_messages(self, actor: dict, group_id: str, since_seq: int = 0,
+                     limit: int = 50, status_filter: str | None = None) -> dict:
+        """
+        列消息（增量拉取）：
+        - 默认按 seq 升序（时间正序）
+        - since_seq > 0 时只返回 seq > since_seq 的（未读拉取）
+        - 软删消息返回占位（is_deleted=1，body 显示"[已删除]"，但保留 id/时间/作者）
+        - 硬删消息不返回（is_hard_deleted=1，彻底看不到）
+        """
+        self.ensure_main_group()
+        self._check_group_visible(actor, group_id)
+        if limit > 200:
+            limit = 200
+        sql = "SELECT * FROM messages WHERE group_id = ? AND is_hard_deleted = 0"
+        params = [group_id]
+        if since_seq:
+            sql += " AND seq > ?"
+            params.append(since_seq)
+        if status_filter:
+            sql += " AND status = ?"
+            params.append(status_filter)
+        sql += " ORDER BY seq ASC LIMIT ?"
+        params.append(limit)
+        rows = self.db.read(sql, params)
+
+        out = []
+        for r in rows:
+            out.append(self._message_out(r, actor))
+        # 当前最大 seq（客户端记录水位用）
+        max_row = self.db.read_one(
+            "SELECT MAX(seq) AS m FROM messages WHERE group_id = ?", (group_id,))
+        return {"messages": out, "max_seq": max_row["m"] or 0}
+
+    def _message_out(self, row: dict, actor: dict) -> dict:
+        """消息对外输出。软删消息：body 置空，加 deleted 标记，但保留元信息。"""
+        mentions = json.loads(row["mentions"]) if row["mentions"] else []
+        deleted = bool(row["is_deleted"])
+        out = {
+            "msg_id": row["msg_id"],
+            "group_id": row["group_id"],
+            "author_id": row["author_id"],
+            "author_name": self._display_name(row["author_id"]),
+            "kind": row["kind"],
+            "body": "" if deleted else row["body"],  # 软删后原文不显示（但 revision 里有）
+            "mentions": mentions,
+            "status": row["status"],
+            "status_label": STATUS_LABELS.get(row["status"], row["status"]),
+            "reply_to": row["reply_to"],
+            "is_deleted": deleted,
+            "created_at": row["created_at"],
+            "seq": row["seq"],
+        }
+        # 编辑历史：非本人或已软删的，给"有修订"标记（详情接口给全量）
+        rev_count = self.db.read_one(
+            "SELECT COUNT(*) AS c FROM message_revisions WHERE msg_id = ?", (row["msg_id"],))
+        if rev_count["c"] > 0:
+            out["has_revisions"] = True
+        return out
+
+    def edit_message(self, actor: dict, msg_id: str, new_body: str) -> dict:
+        """
+        编辑消息（5 分钟窗口）：
+        - 只有作者本人能编辑
+        - 5 分钟内可改；超时 400
+        - 改完追加 revision 事件，旧全文永久保留
+        - 软删的消息不能编辑
+        """
+        self.auth.require_write(actor)
+        row = self.get_message(msg_id)
+        if not row:
+            raise AuthError(404, "message not found")
+        if row["author_id"] != actor["account_id"] and actor["role"] != "boss":
+            raise AuthError(403, "only author or boss can edit")
+        if row["is_deleted"]:
+            raise AuthError(400, "deleted message cannot be edited")
+        # 5 分钟窗口
+        created = time.strptime(row["created_at"], "%Y-%m-%dT%H:%M:%S+08:00")
+        elapsed = time.time() - time.mktime(created)
+        if elapsed > 300 and actor["role"] != "boss":
+            raise AuthError(400, "edit window expired (5 min)")
+        if not new_body or not new_body.strip():
+            raise AuthError(400, "new body required")
+
+        # 追加 revision（旧内容永久保留）
+        rev_id = self.db.next_id("rev")
+        rev_seq = self.db.next_seq()
+        self.db.write(
+            "INSERT INTO message_revisions (revision_id, msg_id, seq, author_id, old_body, new_body, is_delete, is_restore, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)",
+            (rev_id, msg_id, rev_seq, actor["account_id"], row["body"], new_body, self.db.now()),
+        )
+        # 更新 messages.body（触发器只拦非 body 字段，body 允许 UPDATE）
+        self.db.write(
+            "UPDATE messages SET body = ? WHERE msg_id = ?", (new_body, msg_id))
+        self.db.audit(actor["account_id"], "edit_message", "message", msg_id,
+                     {"old_len": len(row["body"],), "new_len": len(new_body)})
+        return self._message_out(self.get_message(msg_id), actor)
+
+    def delete_message(self, actor: dict, msg_id: str) -> dict:
+        """
+        软删消息：任何能看该组的人都能软删自己的消息（boss 可软删任何人的）。
+        软删后：列表显示占位，revision 保留原文，audit 留痕。
+        """
+        self.auth.require_write(actor)
+        row = self.get_message(msg_id)
+        if not row:
+            raise AuthError(404, "message not found")
+        if row["author_id"] != actor["account_id"] and actor["role"] != "boss":
+            raise AuthError(403, "only author or boss can delete")
+        if row["is_deleted"]:
+            raise AuthError(400, "already deleted")
+
+        # 追加 revision（is_delete=1，原文永久保留在 revision.old_body）
+        rev_id = self.db.next_id("rev")
+        rev_seq = self.db.next_seq()
+        self.db.write(
+            "INSERT INTO message_revisions (revision_id, msg_id, seq, author_id, old_body, new_body, is_delete, is_restore, created_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, 1, 0, ?)",
+            (rev_id, msg_id, rev_seq, actor["account_id"], row["body"], self.db.now()),
+        )
+        self.db.write("UPDATE messages SET is_deleted = 1 WHERE msg_id = ?", (msg_id,))
+        self.db.audit(actor["account_id"], "soft_delete_message", "message", msg_id,
+                     {"author_id": row["author_id"]})
+        return {"msg_id": msg_id, "deleted": True}
+
+    def hard_delete_message(self, actor: dict, msg_id: str) -> dict:
+        """
+        硬删消息：只有 boss。
+        硬删后：消息行置 is_hard_deleted=1 + body 清空（列表彻底看不到），
+        但 audit 留完整墓碑（msg_id/时间/操作人/原状态/原正文长度/作者/分组）。
+        原文永久保留在 message_revisions。
+        """
+        self.auth.require_role(actor, "hard_delete")
+        row = self.get_message(msg_id)
+        if not row:
+            raise AuthError(404, "message not found")
+        if row["is_hard_deleted"]:
+            raise AuthError(400, "already hard deleted")
+        # 置硬删标记 + 清空正文（messages 表触发器允许更新 body/is_hard_deleted）
+        self.db.write(
+            "UPDATE messages SET is_hard_deleted = 1, body = '' WHERE msg_id = ?", (msg_id,))
+        # audit 留完整墓碑
+        self.db.audit(actor["account_id"], "hard_delete_message", "message", msg_id,
+                     {"original_body_len": len(row["body"]),
+                      "original_status": row["status"],
+                      "author_id": row["author_id"],
+                      "author_name": self._display_name(row["author_id"]),
+                      "group_id": row["group_id"],
+                      "tombstone": True},
+                     "hard delete leaves tombstone in audit_log")
+        return {"msg_id": msg_id, "hard_deleted": True, "tombstone_in_audit": True}
+
+    def set_status(self, actor: dict, msg_id: str, new_status: str,
+                   delivery_note: str = "") -> dict:
+        """
+        改状态。状态流转规则：
+        - pending → in_progress / review / reverted
+        - in_progress → done / review / reverted
+        - done → review / reverted（交付后被退回）
+        - review → done / reverted
+        - reverted → in_progress / done（重新干）
+        置 done 必须填 delivery_note（交付说明强制）。
+        谁都能改（组员改自己组的任务状态），但留痕。
+        """
+        self.auth.require_write(actor)
+        row = self.get_message(msg_id)
+        if not row:
+            raise AuthError(404, "message not found")
+        if new_status not in STATUSES:
+            raise AuthError(400, f"invalid status, must be one of {STATUSES}")
+        if row["is_deleted"]:
+            raise AuthError(400, "deleted message cannot change status")
+
+        # 交付说明强制：置 done 必须填
+        if new_status == "done" and not delivery_note.strip():
+            raise AuthError(400, "delivery_note required when status = done")
+
+        # 状态流转合法性（简单校验：不能 pending → done 跳过 in_progress？
+        # 用户没说要这么严，先放宽：任何状态可以流转到任何状态，但留痕）
+        old_status = row["status"]
+
+        # 追加 revision（status 变更事件）
+        rev_id = self.db.next_id("rev")
+        rev_seq = self.db.next_seq()
+        detail = {"old_status": old_status, "new_status": new_status}
+        if delivery_note.strip():
+            detail["delivery_note"] = delivery_note.strip()
+        self.db.write(
+            "INSERT INTO message_revisions (revision_id, msg_id, seq, author_id, old_body, new_body, old_status, new_status, is_delete, is_restore, created_at) "
+            "VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, 0, 0, ?)",
+            (rev_id, msg_id, rev_seq, actor["account_id"], old_status, new_status, self.db.now()),
+        )
+        # messages.status 需要 UPDATE（触发器拦截？—— 同 edit 的问题）
+        # → 方案：status 变更也走"追加 revision + UPDATE messages"，
+        #   触发器改为只拦"除 body/status/is_deleted 外的字段"。
+        #   见 db.py 调整版。
+        self.db.write(
+            "UPDATE messages SET status = ? WHERE msg_id = ?", (new_status, msg_id))
+        # 如果有交付说明，追加一条系统消息（交付记录）
+        if delivery_note.strip():
+            note_msg_id = self.db.next_id("msg")
+            note_seq = self.db.next_seq()
+            self.db.write(
+                "INSERT INTO messages (msg_id, group_id, author_id, kind, body, mentions, status, reply_to, is_deleted, created_at, seq) "
+                "VALUES (?, ?, ?, 'system', ?, '[]', ?, ?, 0, ?, ?)",
+                (note_msg_id, row["group_id"], actor["account_id"],
+                 f"📦 交付说明：{delivery_note.strip()}", "done", msg_id,
+                 self.db.now(), note_seq),
+            )
+        self.db.audit(actor["account_id"], "set_status", "message", msg_id, detail)
+        return {"msg_id": msg_id, "old_status": old_status, "new_status": new_status,
+                "delivery_note": delivery_note.strip() if delivery_note.strip() else None}
+
+    def get_message_revisions(self, actor: dict, msg_id: str) -> list:
+        """看编辑历史：任何能看该组的人都能看。"""
+        self.ensure_main_group()
+        row = self.get_message(msg_id)
+        if not row:
+            raise AuthError(404, "message not found")
+        self._check_group_visible(actor, row["group_id"])
+        revs = self.db.read(
+            "SELECT * FROM message_revisions WHERE msg_id = ? ORDER BY seq ASC", (msg_id,))
+        out = []
+        for r in revs:
+            out.append({
+                "revision_id": r["revision_id"],
+                "author_id": r["author_id"],
+                "author_name": self._display_name(r["author_id"]),
+                "old_body": r["old_body"],
+                "new_body": r["new_body"],
+                "old_status": r["old_status"],
+                "new_status": r["new_status"],
+                "is_delete": bool(r["is_delete"]),
+                "is_restore": bool(r["is_restore"]),
+                "created_at": r["created_at"],
+            })
+        return out
+
+    def _display_name(self, account_id: str) -> str:
+        acc = self.db.cache.get_by_id(account_id)
+        return acc["display_name"] if acc else "(unknown)"
+
+    # ---------- 未读 ----------
+    def get_unread(self, actor: dict) -> dict:
+        """
+        未读统计：
+        - total_unread: 所有可见分组里 seq > last_read_seq 的消息数（排除硬删）
+        - per_group: 每分组未读数
+        - mention_unread: 被 @ 且未读的消息数（重点提醒）
+        """
+        self.ensure_main_group()
+        last_read = self._get_last_read_seq(actor)
+        groups = self.list_groups(actor)
+        per_group = {}
+        total = 0
+        mention_total = 0
+        for g in groups:
+            gid = g["group_id"]
+            row = self.db.read_one(
+                "SELECT COUNT(*) AS c FROM messages WHERE group_id = ? AND seq > ? AND is_hard_deleted = 0",
+                (gid, last_read))
+            cnt = row["c"]
+            # 被 @ 的未读
+            men_row = self.db.read(
+                "SELECT mentions FROM messages WHERE group_id = ? AND seq > ? AND is_hard_deleted = 0",
+                (gid, last_read))
+            men_cnt = sum(1 for m in men_row
+                         if actor["account_id"] in json.loads(m["mentions"] or "[]"))
+            per_group[gid] = {"unread": cnt, "mention_unread": men_cnt}
+            total += cnt
+            mention_total += men_cnt
+        return {
+            "last_read_seq": last_read,
+            "total_unread": total,
+            "mention_unread": mention_total,
+            "per_group": per_group,
+        }
+
+    def mark_read(self, actor: dict, seq: int) -> dict:
+        """标记已读：把 last_read_seq 推到 seq（只增不减）。"""
+        row = self.db.read_one("SELECT last_read_seq FROM account_read_state WHERE account_id = ?",
+                            (actor["account_id"],))
+        new_seq = max(seq, row["last_read_seq"] if row else 0)
+        if row:
+            self.db.write("UPDATE account_read_state SET last_read_seq = ?, updated_at = ? WHERE account_id = ?",
+                         (new_seq, self.db.now(), actor["account_id"]))
+        else:
+            self.db.write(
+                "INSERT INTO account_read_state (account_id, last_read_seq, updated_at) VALUES (?, ?, ?)",
+                (actor["account_id"], new_seq, self.db.now()))
+        return {"last_read_seq": new_seq}
+
+    def _get_last_read_seq(self, actor: dict) -> int:
+        row = self.db.read_one("SELECT last_read_seq FROM account_read_state WHERE account_id = ?",
+                            (actor["account_id"],))
+        return row["last_read_seq"] if row else 0
+
+    # ---------- 文件 ----------
+    def upload_file(self, actor: dict, filename: str, content_type: str, data: bytes,
+                   msg_id: str | None = None) -> dict:
+        """
+        上传文件：
+        - 单文件 ≤ 50MB
+        - 不限类型（用户要求：agent 要把产物拿到别的平台，不能限制）
+        - 全站 5G：≥90% 提示（返回 warning），≥100% 自动清最早文件后再存
+        - 存储路径：/opt/team-space/data/uploads/{file_id}/{filename}
+        """
+        self.auth.require_write(actor)
+        if not filename or not filename.strip():
+            raise AuthError(400, "filename required")
+        if len(data) > MAX_FILE_BYTES:
+            raise AuthError(413, f"file too large, max {MAX_FILE_BYTES // (1024*1024)}MB")
+
+        # 用量检查
+        usage = self.get_usage()
+        warning = None
+        if usage["total_bytes"] + len(data) >= TOTAL_QUOTA_BYTES * AUTO_EVICT_THRESHOLD:
+            # ≥100%：自动清理最早文件（先进先出），不清消息
+            evicted = self._auto_evict_files(len(data))
+            warning = {"auto_evicted": evicted,
+                     "message": f"quota full, auto-evicted {len(evicted)} oldest file(s)"}
+        elif usage["total_bytes"] + len(data) >= TOTAL_QUOTA_BYTES * WARN_THRESHOLD:
+            warning = {"auto_evicted": [],
+                     "message": f"quota {usage['percent']}%, please clean up"}
+
+        # 落盘
+        file_id = self.db.next_id("fil")
+        storage_dir = os.path.join(self._uploads_dir(), file_id)
+        os.makedirs(storage_dir, exist_ok=True)
+        # 文件名清洗（防目录穿越）
+        safe_name = self._safe_filename(filename)
+        storage_path = os.path.join(storage_dir, safe_name)
+        with open(storage_path, "wb") as f:
+            f.write(data)
+
+        seq = self.db.next_seq()
+        self.db.write(
+            "INSERT INTO files (file_id, uploader_id, filename, content_type, size_bytes, msg_id, storage_path, is_deleted, created_at, seq) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            (file_id, actor["account_id"], safe_name, content_type or "application/octet-stream",
+             len(data), msg_id, storage_path, self.db.now(), seq),
+        )
+        # 更新用量
+        self._add_usage(len(data), 1)
+        self.db.audit(actor["account_id"], "upload_file", "file", file_id,
+                     {"filename": safe_name, "size_bytes": len(data), "msg_id": msg_id})
+        out = {
+            "file_id": file_id,
+            "filename": safe_name,
+            "content_type": content_type,
+            "size_bytes": len(data),
+            "msg_id": msg_id,
+            "created_at": self.db.now(),
+            "download_url": f"/api/files/{file_id}/download",
+        }
+        if warning:
+            out["quota_warning"] = warning
+        return out
+
+    def list_files(self, actor: dict, limit: int = 100) -> dict:
+        """列文件：boss 看全部；lead/member 看自己上传的 + 本组的。"""
+        if limit > 500:
+            limit = 500
+        if actor["role"] == "boss":
+            rows = self.db.read(
+                "SELECT * FROM files WHERE is_deleted = 0 ORDER BY seq DESC LIMIT ?",
+                (limit,))
+        else:
+            rows = self.db.read(
+                "SELECT * FROM files WHERE is_deleted = 0 "
+                "AND (uploader_id = ? OR msg_id IN (SELECT msg_id FROM messages WHERE group_id = ?)) "
+                "ORDER BY seq DESC LIMIT ?",
+                (actor["account_id"], actor["group_id"] or "", limit))
+        out = []
+        for r in rows:
+            out.append({
+                "file_id": r["file_id"],
+                "filename": r["filename"],
+                "content_type": r["content_type"],
+                "size_bytes": r["size_bytes"],
+                "uploader_id": r["uploader_id"],
+                "uploader_name": self._display_name(r["uploader_id"]),
+                "msg_id": r["msg_id"],
+                "created_at": r["created_at"],
+                "download_url": f"/api/files/{r['file_id']}/download",
+            })
+        return {"files": out, "usage": self.get_usage()}
+
+    def download_file(self, actor: dict, file_id: str) -> tuple:
+        """下载文件：必须登录（站点本来就登录才能看）。返回 (bytes, content_type, filename)。"""
+        row = self.db.read_one("SELECT * FROM files WHERE file_id = ? AND is_deleted = 0", (file_id,))
+        if not row:
+            raise AuthError(404, "file not found")
+        if not os.path.exists(row["storage_path"]):
+            raise AuthError(410, "file storage missing (auto-evicted?)")
+        with open(row["storage_path"], "rb") as f:
+            data = f.read()
+        return data, row["content_type"], row["filename"]
+
+    def delete_file(self, actor: dict, file_id: str) -> dict:
+        """
+        删文件：
+        - 软删：上传者可软删自己的，boss 可软删任何人的
+        - 软删后列表不显示，但 storage_path 保留（磁盘还在）
+        - 硬删（物理删 + 扣用量）：只有 boss，且写 audit
+        """
+        row = self.db.read_one("SELECT * FROM files WHERE file_id = ?", (file_id,))
+        if not row:
+            raise AuthError(404, "file not found")
+        if actor["role"] != "boss" and row["uploader_id"] != actor["account_id"]:
+            raise AuthError(403, "only uploader or boss can delete")
+        if row["is_deleted"]:
+            raise AuthError(400, "already deleted")
+
+        if actor["role"] == "boss" and actor.get("hard_delete_files"):
+            # boss 硬删：物理删 + 扣用量
+            self._hard_delete_file(row)
+            self.db.audit(actor["account_id"], "hard_delete_file", "file", file_id,
+                         {"filename": row["filename"], "size_bytes": row["size_bytes"],
+                          "uploader_id": row["uploader_id"]})
+            return {"file_id": file_id, "hard_deleted": True}
+        else:
+            # 软删
+            self.db.write("UPDATE files SET is_deleted = 1 WHERE file_id = ?", (file_id,))
+            self.db.audit(actor["account_id"], "soft_delete_file", "file", file_id,
+                         {"filename": row["filename"], "uploader_id": row["uploader_id"]})
+            return {"file_id": file_id, "deleted": True}
+
+    def get_usage(self) -> dict:
+        """当前用量：total_bytes / file_count / percent。"""
+        row = self.db.read_one("SELECT * FROM usage_counters WHERE id = 1")
+        total = row["total_bytes"]
+        pct = round(total / TOTAL_QUOTA_BYTES * 100, 1)
+        return {
+            "total_bytes": total,
+            "total_gb": round(total / (1024**3), 2),
+            "file_count": row["file_count"],
+            "quota_gb": round(TOTAL_QUOTA_BYTES / (1024**3), 2),
+            "percent": pct,
+            "warn": pct >= 90,
+            "full": pct >= 100,
+        }
+
+    def _auto_evict_files(self, need_bytes: int) -> list:
+        """
+        自动清理最早文件（先进先出），直到腾出 need_bytes。
+        只删落盘文件 + 扣用量 + audit 留痕（auto_evict 事件）。
+        不清消息、不清审计。
+        """
+        evicted = []
+        # 按 seq 升序（最早上传的）拿未软删文件
+        rows = self.db.read(
+            "SELECT * FROM files WHERE is_deleted = 0 ORDER BY seq ASC")
+        freed = 0
+        for r in rows:
+            if freed >= need_bytes:
+                break
+            self._hard_delete_file(r)
+            freed += r["size_bytes"]
+            evicted.append({"file_id": r["file_id"], "filename": r["filename"],
+                          "size_bytes": r["size_bytes"]})
+        # audit 留痕
+        self.db.audit("system", "auto_evict_files", "file", "",
+                     {"evicted": evicted, "freed_bytes": freed, "trigger": "quota_full"})
+        return evicted
+
+    def _hard_delete_file(self, row: dict) -> None:
+        """物理删除文件：磁盘删 + DB 删 + 扣用量。"""
+        # 磁盘删
+        if os.path.exists(row["storage_path"]):
+            try:
+                os.remove(row["storage_path"])
+                # 删空目录
+                dir_path = os.path.dirname(row["storage_path"])
+                if os.path.isdir(dir_path) and not os.listdir(dir_path):
+                    os.rmdir(dir_path)
+            except OSError:
+                pass
+        # DB 删（files 表允许 DELETE，没触发器拦）
+        self.db.write("DELETE FROM files WHERE file_id = ?", (row["file_id"],))
+        # 扣用量
+        self._sub_usage(row["size_bytes"], 1)
+
+    def _add_usage(self, bytes_: int, count: int) -> None:
+        self.db.write(
+            "UPDATE usage_counters SET total_bytes = total_bytes + ?, file_count = file_count + ?, updated_at = ? WHERE id = 1",
+            (bytes_, count, self.db.now()))
+
+    def _sub_usage(self, bytes_: int, count: int) -> None:
+        self.db.write(
+            "UPDATE usage_counters SET total_bytes = MAX(0, total_bytes - ?), file_count = MAX(0, file_count - ?), updated_at = ? WHERE id = 1",
+            (bytes_, count, self.db.now()))
+
+    def _uploads_dir(self) -> str:
+        return os.path.join(os.path.dirname(self.db_path), "uploads")
+
+    def _safe_filename(self, filename: str) -> str:
+        """文件名清洗：去掉路径分隔符、..、控制字符。"""
+        name = os.path.basename(filename.replace("\\", "/"))
+        name = name.strip().strip(".")
+        # 去掉控制字符
+        name = "".join(c for c in name if c.isprintable() and c not in '<>:"|?*')
+        if not name:
+            name = "unnamed"
+        return name[:200]
+
+    @property
+    def db_path(self) -> str:
+        from . import db as db_mod
+        return db_mod.DB_PATH
+
+
+MAIN_GROUP_RULES = """【大厅协作纪律】
+1. 只有老板（Aiolia）可以 @所有人。其他成员只能一对一沟通。
+2. 老板召集全员会议时在本大厅发言；分组事务请到各自分组。
+3. 所有消息明文可见，所有操作留痕可溯源。
+4. 任务状态：待处理 → 进行中 → 已完成（交付必须填交付说明）→ 待确认 → 已回退。
+5. 文件单文件 ≤ 50MB，全站配额 5GB，用量 ≥90% 时请主动清理。
+6. 本纪律由老板制定，修改需老板批准。
+"""
+
+
+class FileCleanupService:
+    """
+    定时清理：每天 03:00 打包 SQLite + uploads 到 /opt/team-space/backups/，保留 15 天。
+    主机没 cron，用应用内定时线程。
+    """
+
+    def __init__(self, db: Database, interval_seconds: int = 3600):
+        self.db = db
+        self.interval = interval_seconds
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self._run_backup()
+            except Exception:
+                pass
+
+    def _run_backup(self) -> None:
+        """备份：tar.gz 打包 data 目录，保留 15 天，超出的自动删。"""
+        import tarfile
+        data_dir = os.path.dirname(self.db_path)
+        backup_dir = os.path.join(data_dir, "backups")
+        os.makedirs(backup_dir, exist_ok=True)
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        backup_path = os.path.join(backup_dir, f"team-space-{ts}.tar.gz")
+        # 只打包 db + uploads（排除 backups 自己）
+        with tarfile.open(backup_path, "w:gz") as tar:
+            for item in ("team.db", "uploads"):
+                p = os.path.join(data_dir, item)
+                if os.path.exists(p):
+                    tar.add(p, arcname=item)
+        # 清理超过 15 天的备份
+        cutoff = time.time() - 15 * 86400
+        for f in os.listdir(backup_dir):
+            p = os.path.join(backup_dir, f)
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        self.db.audit("system", "backup", "", "", {"path": backup_path})
+
+

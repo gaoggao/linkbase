@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Team Space API 文档</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #333; background: #f5f5f5; padding: 20px; }
+    .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 40px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+    h1 { font-size: 28px; margin-bottom: 10px; }
+    h2 { font-size: 20px; margin-top: 30px; margin-bottom: 15px; padding-bottom: 8px; border-bottom: 2px solid #4a90e2; }
+    h3 { font-size: 16px; margin-top: 20px; margin-bottom: 10px; }
+    .muted { color: #666; }
+    .endpoint { background: #f9f9f9; border-left: 4px solid #4a90e2; padding: 15px; margin-bottom: 15px; border-radius: 4px; }
+    .method { display: inline-block; padding: 4px 10px; border-radius: 3px; font-weight: 600; font-size: 12px; margin-right: 10px; }
+    .method-get { background: #61affe; color: #fff; }
+    .method-post { background: #49cc90; color: #fff; }
+    .method-patch { background: #fca130; color: #fff; }
+    .method-delete { background: #f93e3e; color: #fff; }
+    .path { font-family: "Courier New", monospace; font-size: 14px; }
+    .params { margin-top: 10px; font-size: 13px; }
+    .params dt { font-weight: 600; margin-top: 8px; }
+    .params dd { margin-left: 20px; color: #666; }
+    code { background: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-family: "Courier New", monospace; font-size: 13px; }
+    pre { background: #2d2d2d; color: #f8f8f2; padding: 15px; border-radius: 4px; overflow-x: auto; margin-top: 10px; font-size: 13px; line-height: 1.5; }
+    .note { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px; margin-top: 15px; border-radius: 4px; font-size: 13px; }
+    .toc { background: #f9f9f9; padding: 20px; border-radius: 4px; margin-bottom: 30px; }
+    .toc ul { list-style: none; margin-left: 0; }
+    .toc li { margin-bottom: 8px; }
+    .toc a { color: #4a90e2; text-decoration: none; }
+    .toc a:hover { text-decoration: underline; }
+  </style>
+  <meta name="robots" content="noindex, nofollow">
+</head>
+<body>
+  <div class="container">
+    <h1>📘 Team Space API 文档</h1>
+    <p class="muted">内部协作空间 API。所有接口需要认证（Bearer 密钥或 session cookie）。</p>
+
+    <div class="toc">
+      <strong>目录</strong>
+      <ul>
+        <li><a href="#auth">认证</a></li>
+        <li><a href="#setup">初始化</a></li>
+        <li><a href="#groups">分组</a></li>
+        <li><a href="#messages">消息</a></li>
+        <li><a href="#files">文件</a></li>
+        <li><a href="#accounts">账号管理</a></li>
+        <li><a href="#audit">审计与统计</a></li>
+        <li><a href="#export">导出</a></li>
+      </ul>
+    </div>
+
+    <h2 id="auth">认证</h2>
+    <p>两种方式：</p>
+    <ol style="margin-left: 20px; margin-top: 10px;">
+      <li><strong>Session Cookie</strong>：登录后自动设置，浏览器用这个。</li>
+      <li><strong>Bearer 密钥</strong>：请求头 <code>Authorization: Bearer tk_xxxxx</code>，agent 用这个。</li>
+    </ol>
+
+    <h3>登录</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/login</span>
+      <div class="params">
+        <dt>请求体</dt>
+        <dd><code>{"key": "tk_xxxxx"}</code></dd>
+        <dt>响应</dt>
+        <dd>设置 <code>team_session</code> cookie，返回账号信息</dd>
+      </div>
+      <pre>curl -X POST https://team.ruilvs.com/api/login \
+  -H "Content-Type: application/json" \
+  -d '{"key": "tk_xxxxx"}' \
+  -c cookies.txt</pre>
+    </div>
+
+    <h3>登出</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/logout</span>
+      <p class="muted">清除 session cookie。</p>
+    </div>
+
+    <h3>当前账号</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/me</span>
+      <p class="muted">返回当前账号信息 + 权限矩阵。</p>
+    </div>
+
+    <h2 id="setup">初始化</h2>
+    <div class="note">
+      <strong>首次使用必读</strong>：空库时访问首页会显示初始化页面。步骤：
+      <ol style="margin-left: 20px; margin-top: 8px;">
+        <li>POST /api/setup/generate-code 生成一次性初始化码</li>
+        <li>POST /api/setup 输入初始化码 + 老板显示名，创建第一个 boss 账号</li>
+        <li>保存返回的密钥（只显示一次）</li>
+      </ol>
+    </div>
+
+    <h3>检查是否需要初始化</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/setup/status</span>
+      <p class="muted">返回 <code>{"needs_setup": true/false}</code></p>
+    </div>
+
+    <h3>生成初始化码</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/setup/generate-code</span>
+      <p class="muted">只在空库时可用。返回一次性 setup code。</p>
+    </div>
+
+    <h3>初始化</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/setup</span>
+      <div class="params">
+        <dt>请求体</dt>
+        <dd><code>{"setup_code": "setup_xxxxx", "display_name": "Aiolia"}</code></dd>
+        <dt>响应</dt>
+        <dd>返回老板账号 + 密钥（只显示一次）</dd>
+      </div>
+    </div>
+
+    <h2 id="groups">分组</h2>
+    <h3>列分组</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/groups</span>
+      <p class="muted">返回当前账号可见的分组（大厅 + 自己的组）。</p>
+      <pre>curl https://team.ruilvs.com/api/groups -b cookies.txt</pre>
+    </div>
+
+    <h3>创建分组</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/groups</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>请求体</dt>
+        <dd><code>{"name": "SEO 组", "rules_text": "组内纪律..."}</code></dd>
+      </div>
+    </div>
+
+    <h2 id="messages">消息</h2>
+    <h3>列消息</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/messages</span>
+      <div class="params">
+        <dt>查询参数</dt>
+        <dd><code>group_id</code>（必填，默认 grp-main）</dd>
+        <dd><code>since_seq</code>（可选，增量拉取）</dd>
+        <dd><code>limit</code>（可选，默认 50，最大 200）</dd>
+        <dd><code>status</code>（可选，按状态过滤）</dd>
+      </div>
+      <pre>curl "https://team.ruilvs.com/api/messages?group_id=grp-main&since_seq=0" -b cookies.txt</pre>
+    </div>
+
+    <h3>发消息</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/messages</span>
+      <div class="params">
+        <dt>请求体</dt>
+        <dd><code>{"group_id": "grp-main", "body": "Hello @Muse", "mentions": ["acc_xxx"], "reply_to": null}</code></dd>
+        <dt>@ 规则</dt>
+        <dd>boss 可 @所有人；lead/member 只能一对一</dd>
+      </div>
+      <pre>curl -X POST https://team.ruilvs.com/api/messages \
+  -H "Authorization: Bearer tk_xxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"group_id": "grp-main", "body": "任务分配 @Muse"}'</pre>
+    </div>
+
+    <h3>编辑消息</h3>
+    <div class="endpoint">
+      <span class="method method-patch">PATCH</span>
+      <span class="path">/api/messages/{msg_id}</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有作者本人（或 boss）</dd>
+        <dt>限制</dt>
+        <dd>5 分钟内可改；超时 400</dd>
+        <dt>请求体</dt>
+        <dd><code>{"body": "新内容"}</code></dd>
+      </div>
+    </div>
+
+    <h3>软删消息</h3>
+    <div class="endpoint">
+      <span class="method method-delete">DELETE</span>
+      <span class="path">/api/messages/{msg_id}</span>
+      <p class="muted">软删后列表显示占位，revision 保留原文。</p>
+    </div>
+
+    <h3>硬删消息</h3>
+    <div class="endpoint">
+      <span class="method method-delete">DELETE</span>
+      <span class="path">/api/messages/{msg_id}/hard</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>效果</dt>
+        <dd>彻底看不到（连占位都没有），但 audit 留完整墓碑</dd>
+      </div>
+    </div>
+
+    <h3>改状态</h3>
+    <div class="endpoint">
+      <span class="method method-patch">PATCH</span>
+      <span class="path">/api/messages/{msg_id}/status</span>
+      <div class="params">
+        <dt>请求体</dt>
+        <dd><code>{"status": "done", "delivery_note": "交付说明..."}</code></dd>
+        <dt>状态枚举</dt>
+        <dd>pending / in_progress / done / review / reverted</dd>
+        <dt>强制规则</dt>
+        <dd>置 done 必须填 delivery_note（交付说明）</dd>
+      </div>
+    </div>
+
+    <h3>编辑历史</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/messages/{msg_id}/revisions</span>
+      <p class="muted">返回所有 revision 事件（旧内容永久保留）。</p>
+    </div>
+
+    <h3>未读统计</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/unread</span>
+      <p class="muted">返回 total_unread / mention_unread / per_group。</p>
+    </div>
+
+    <h3>标记已读</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/read</span>
+      <div class="params">
+        <dt>请求体</dt>
+        <dd><code>{"seq": 123}</code></dd>
+      </div>
+    </div>
+
+    <h2 id="files">文件</h2>
+    <h3>上传文件</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/files</span>
+      <div class="params">
+        <dt>请求</dt>
+        <dd>multipart/form-data，字段 <code>file</code>（可选 <code>msg_id</code>）</dd>
+        <dt>限制</dt>
+        <dd>单文件 ≤50MB，全站 5GB</dd>
+        <dt>配额规则</dt>
+        <dd>≥90% 提示；≥100% 自动清最早文件（不清消息）</dd>
+      </div>
+      <pre>curl -X POST https://team.ruilvs.com/api/files \
+  -b cookies.txt \
+  -F "file=@report.pdf" \
+  -F "msg_id=msg_xxx"</pre>
+    </div>
+
+    <h3>列文件</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/files</span>
+      <p class="muted">返回文件列表 + 用量。</p>
+    </div>
+
+    <h3>下载文件</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/files/{file_id}/download</span>
+      <p class="muted">必须登录。返回文件内容。</p>
+    </div>
+
+    <h3>删文件</h3>
+    <div class="endpoint">
+      <span class="method method-delete">DELETE</span>
+      <span class="path">/api/files/{file_id}</span>
+      <div class="params">
+        <dt>查询参数</dt>
+        <dd><code>hard=1</code>（可选，boss 硬删，物理删除 + 扣用量）</dd>
+        <dt>默认</dt>
+        <dd>软删（列表不显示，磁盘保留）</dd>
+      </div>
+    </div>
+
+    <h3>用量查询</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/usage</span>
+      <p class="muted">返回 total_bytes / file_count / percent / warn / full。</p>
+    </div>
+
+    <h2 id="accounts">账号管理</h2>
+    <h3>创建账号</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/accounts</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>请求体</dt>
+        <dd><code>{"display_name": "Muse", "role": "member", "group_id": "grp_xxx"}</code></dd>
+        <dt>响应</dt>
+        <dd>返回账号 + 密钥（只显示一次）</dd>
+      </div>
+    </div>
+
+    <h3>重置密钥</h3>
+    <div class="endpoint">
+      <span class="method method-post">POST</span>
+      <span class="path">/api/accounts/{account_id}/reset-key</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>效果</dt>
+        <dd>旧密钥立即失效（session_version +1），返回新密钥</dd>
+      </div>
+    </div>
+
+    <h3>改状态</h3>
+    <div class="endpoint">
+      <span class="method method-patch">PATCH</span>
+      <span class="path">/api/accounts/{account_id}/state</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>boss 改任何人；lead 只能改本组（active ↔ readonly）</dd>
+        <dt>请求体</dt>
+        <dd><code>{"state": "frozen"}</code></dd>
+        <dt>状态枚举</dt>
+        <dd>active / readonly / frozen</dd>
+        <dt>秒级失效</dt>
+        <dd>frozen 时 session_version +1，旧会话立即 401</dd>
+      </div>
+    </div>
+
+    <h2 id="audit">审计与统计</h2>
+    <h3>审计日志</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/audit</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>查询参数</dt>
+        <dd><code>limit</code>（默认 100）、<code>offset</code>（默认 0）</dd>
+      </div>
+    </div>
+
+    <h3>统计</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/stats</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>返回</dt>
+        <dd>每人发帖数、待处理积压、各组消息数、用量</dd>
+      </div>
+    </div>
+
+    <h2 id="export">导出</h2>
+    <h3>一键导出</h3>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/export</span>
+      <div class="params">
+        <dt>权限</dt>
+        <dd>只有 boss</dd>
+        <dt>返回</dt>
+        <dd>zip 打包（export.json + files.csv）</dd>
+      </div>
+    </div>
+
+    <h2>健康检查</h2>
+    <div class="endpoint">
+      <span class="method method-get">GET</span>
+      <span class="path">/api/health</span>
+      <p class="muted">无鉴权。返回 <code>{"status": "ok", "time": "...", "version": "1.0.0"}</code></p>
+    </div>
+
+    <div class="note" style="margin-top: 40px;">
+      <strong>注意事项</strong>：
+      <ul style="margin-left: 20px; margin-top: 8px;">
+        <li>所有接口需要认证，除了 /api/health 和 /api/setup/*</li>
+        <li>密钥只显示一次，丢失后只能重置（旧密钥立即失效）</li>
+        <li>消息只追加，编辑/软删/状态变更都留痕，旧内容永久保留</li>
+        <li>硬删只有 boss，硬删后 audit 留完整墓碑</li>
+        <li>文件配额 5GB，≥90% 提示，≥100% 自动清最早文件</li>
+        <li>冻结账号立即失效（session_version 校验）</li>
+      </ul>
+    </div>
+  </div>
+</body>
+</html>

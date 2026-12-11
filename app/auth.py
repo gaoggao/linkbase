@@ -1,0 +1,374 @@
+"""
+认证与授权：
+- 一把密钥 = 一个身份（无用户名密码）。密钥形如 tk_ + 32 字节随机。
+- 服务端只存 sha256(固定盐 + 密钥)，固定盐从 .fixed_salt 读。
+- 会话：登录成功后发 session cookie（30 天滑动续期），API 用 Bearer 密钥。
+- 秒级失效：state=frozen 或 session_version 不匹配 → 401。
+- 状态校验在每个请求都跑（读缓存，<1ms）。
+- 角色权限矩阵见 ROLE_MATRIX。
+"""
+
+import hashlib
+import hmac
+import json
+import secrets
+import threading
+import time
+from collections import defaultdict
+
+from .db import Database
+
+SESSION_TTL = 30 * 24 * 3600  # 30 天滑动续期
+
+# 角色权限矩阵：True = 允许
+ROLE_MATRIX = {
+    "boss": {
+        "post": True,            # 发消息
+        "post_all": True,        # @所有人 / 多人
+        "manage_groups": True,   # 建组 / 任命组长
+        "manage_accounts": True, # 创建账号 / 重置密钥 / 改状态
+        "hard_delete": True,     # 硬删
+        "view_audit": True,     # 看审计
+        "view_group": "__all__", # 看所有分组
+        "evict_files": True,     # 手动清理文件
+    },
+    "lead": {
+        "post": True,
+        "post_all": False,        # 不能 @全体 / 多人，只能一对一
+        "manage_groups": False,
+        "manage_accounts": False, # 不能管账号
+        "hard_delete": False,
+        "view_audit": False,
+        "view_group": "own_group",
+        "evict_files": False,
+        # 组长额外权限（代码里单独判断）：
+        # - 可 @ 本组任意成员（含组员）
+        # - 可把组员踢出本组 / 调组（只动本组的人）
+    },
+    "member": {
+        "post": True,
+        "post_all": False,
+        "manage_groups": False,
+        "manage_accounts": False,
+        "hard_delete": False,
+        "view_audit": False,
+        "view_group": "own_group",
+        "evict_files": False,
+        # 组员：只能 @ 本组组长一个人
+    },
+}
+
+
+class AuthError(Exception):
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        self.detail = detail
+        super().__init__(detail)
+
+
+class RateLimiter:
+    """
+    限流：只防异常，不防正常干活。
+    - 每密钥 600 请求/分钟（滑动窗口）
+    - 连续 20 次密钥校验失败 → 锁 IP 10 分钟
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._req_window = defaultdict(list)   # key -> [timestamps]
+        self._fail_count = defaultdict(int)    # ip -> consecutive fails
+        self._ip_lock = {}                     # ip -> unlock_ts
+
+    def check_ip_lock(self, ip: str) -> None:
+        with self._lock:
+            unlock = self._ip_lock.get(ip)
+            if unlock and unlock > time.time():
+                raise AuthError(429, f"too many failed attempts, retry after {int(unlock - time.time())}s")
+            if unlock:
+                self._ip_lock.pop(ip, None)
+
+    def record_fail(self, ip: str) -> None:
+        with self._lock:
+            self._fail_count[ip] += 1
+            if self._fail_count[ip] >= 20:
+                self._ip_lock[ip] = time.time() + 600
+                self._fail_count[ip] = 0
+
+    def clear_fail(self, ip: str) -> None:
+        with self._lock:
+            self._fail_count.pop(ip, None)
+
+    def check_rate(self, key: str) -> None:
+        now = time.time()
+        with self._lock:
+            window = self._req_window[key]
+            window.append(now)
+            cutoff = now - 60
+            while window and window[0] < cutoff:
+                window.pop(0)
+            if len(window) > 600:
+                raise AuthError(429, "rate limit exceeded (600/min)")
+
+
+class AuthService:
+    def __init__(self, db: Database):
+        self.db = db
+        self.limiter = RateLimiter()
+        self._sessions = {}  # session_id -> {account_id, version, expires}
+        self._session_lock = threading.Lock()
+        self._setup_code = None  # 一次性初始化码（空库时生成）
+
+    # ---------- 密钥 ----------
+    def generate_key(self) -> str:
+        return "tk_" + secrets.token_hex(32)
+
+    def hash_key(self, plain_key: str) -> str:
+        from .db import get_fixed_salt
+        fixed_salt = get_fixed_salt()
+        return hashlib.sha256((fixed_salt + plain_key).encode()).hexdigest()
+
+    # ---------- 登录 ----------
+    def login_with_key(self, plain_key: str, ip: str = "", user_agent: str = "") -> dict:
+        """
+        密钥登录：查哈希 → 校验状态 → 发会话。
+        失败一律返回同一个错误（不区分"密钥不存在"和"已冻结"，避免探测）。
+        """
+        self.limiter.check_ip_lock(ip)
+
+        # 遍历账号缓存找匹配哈希
+        account = None
+        for row in self.db.cache.all():
+            if hmac.compare_digest(row["key_hash"], self.hash_key(plain_key)):
+                account = row
+                break
+        if not account:
+            self.limiter.record_fail(ip)
+            raise AuthError(401, "invalid key")
+
+        self.limiter.clear_fail(ip)
+        self._check_state(account, ip)
+
+        # 发会话
+        session_id = self.db.next_id("ses")
+        expires = time.time() + SESSION_TTL
+        with self._session_lock:
+            self._sessions[session_id] = {
+                "account_id": account["account_id"],
+                "version": account["session_version"],
+                "expires": expires,
+            }
+        self.db.write(
+            "INSERT INTO sessions (session_id, account_id, session_version, created_at, expires_at, last_active, ip, user_agent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, account["account_id"], account["session_version"],
+             self.db.now(), time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(expires)),
+             self.db.now(), ip, user_agent[:200]),
+        )
+        self.db.audit(account["account_id"], "login", "account", account["account_id"],
+                     {"ip": ip}, ip)
+        return {
+            "session_id": session_id,
+            "account": self._public_account(account),
+        }
+
+    def login_with_session(self, session_id: str, ip: str = "") -> dict:
+        """会话登录（浏览器 cookie）。滑动续期。"""
+        with self._session_lock:
+            sess = self._sessions.get(session_id)
+        if not sess:
+            raise AuthError(401, "invalid session")
+        if sess["expires"] < time.time():
+            with self._session_lock:
+                self._sessions.pop(session_id, None)
+            raise AuthError(401, "session expired")
+
+        account = self.db.cache.get_by_id(sess["account_id"])
+        if not account:
+            raise AuthError(401, "account gone")
+
+        # 秒级失效：版本不匹配 → 立即踢
+        if account["session_version"] != sess["version"]:
+            with self._session_lock:
+                self._sessions.pop(session_id, None)
+            raise AuthError(401, "session revoked")
+
+        self._check_state(account, ip)
+
+        # 滑动续期
+        sess["expires"] = time.time() + SESSION_TTL
+        self.db.write(
+            "UPDATE sessions SET last_active = ?, expires_at = ? WHERE session_id = ?",
+            (self.db.now(), time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(sess["expires"])), session_id),
+        )
+        return {"account": self._public_account(account)}
+
+    def logout(self, session_id: str) -> None:
+        with self._session_lock:
+            self._sessions.pop(session_id, None)
+        self.db.write("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+
+    def _check_state(self, account: dict, ip: str) -> None:
+        """状态校验：frozen → 401（秒级失效）。readonly 只拦写操作，不在这里拦。"""
+        if account["state"] == "frozen":
+            raise AuthError(401, "account frozen")
+        if account["is_deleted"]:
+            raise AuthError(401, "account deleted")
+
+    def require_write(self, account: dict) -> None:
+        """写操作校验：readonly 只读。"""
+        if account["state"] == "readonly":
+            raise AuthError(403, "account is read-only (muted)")
+
+    def require_role(self, account: dict, perm: str) -> None:
+        """权限校验：按角色矩阵。"""
+        matrix = ROLE_MATRIX.get(account["role"], {})
+        if not matrix.get(perm, False):
+            raise AuthError(403, f"role {account['role']} lacks permission: {perm}")
+
+    # ---------- 账号管理 ----------
+    def create_account(self, creator: dict, display_name: str, role: str, group_id: str = None) -> dict:
+        """
+        创建账号：生成密钥，只返回一次。盐在内存里（重启后需重新登录）。
+        只有 boss 能调用。
+        """
+        self.require_role(creator, "manage_accounts")
+        if not display_name or not display_name.strip():
+            raise AuthError(400, "display_name required")
+        if role not in ("boss", "lead", "member"):
+            raise AuthError(400, "invalid role")
+        if self.db.cache.get_by_name(display_name.strip()):
+            raise AuthError(409, "display_name already exists")
+
+        plain_key = self.generate_key()
+        account_id = self.db.next_id("acc")
+        key_hash = self.hash_key(plain_key)
+
+        self.db.write(
+            "INSERT INTO accounts (account_id, display_name, role, key_hash, state, session_version, group_id, created_at, created_by) "
+            "VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?)",
+            (account_id, display_name.strip(), role, key_hash, group_id,
+             self.db.now(), creator["account_id"]),
+        )
+        self.db.cache.put(self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (account_id,)), b"")
+        self.db.audit(creator["account_id"], "create_account", "account", account_id,
+                     {"display_name": display_name.strip(), "role": role, "group_id": group_id})
+        return {
+            "account_id": account_id,
+            "display_name": display_name.strip(),
+            "role": role,
+            "key": plain_key,  # 只返回一次
+            "note": "key shown once, store it securely",
+        }
+
+    def reset_key(self, actor: dict, target_account_id: str) -> dict:
+        """重置密钥：旧密钥立即失效（session_version +1，所有旧会话 401）。"""
+        self.require_role(actor, "manage_accounts")
+        target = self.db.cache.get_by_id(target_account_id)
+        if not target:
+            raise AuthError(404, "account not found")
+        # boss 可以重置任何人；lead 不能重置任何人
+        plain_key = self.generate_key()
+        key_hash = self.hash_key(plain_key)
+
+        self.db.write(
+            "UPDATE accounts SET key_hash = ?, session_version = session_version + 1 WHERE account_id = ?",
+            (key_hash, target_account_id),
+        )
+        # 更新缓存
+        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
+        self.cache_remove_and_put(target, updated, b"")
+        self.db.audit(actor["account_id"], "reset_key", "account", target_account_id,
+                     {"target_display_name": target["display_name"]})
+        return {
+            "account_id": target_account_id,
+            "key": plain_key,
+            "note": "old key revoked, key shown once",
+        }
+
+    def cache_remove_and_put(self, old_row: dict, new_row: dict, salt: bytes) -> None:
+        self.db.cache.remove_name(old_row["display_name"])
+        self.db.cache.put(new_row, salt)
+
+    def set_state(self, actor: dict, target_account_id: str, new_state: str) -> dict:
+        """
+        改状态：active / readonly / frozen。
+        boss 可以改任何人；lead 只能改本组成员（active ↔ readonly）。
+        frozen 时 session_version +1 → 旧会话立即 401（秒级失效）。
+        """
+        if new_state not in ("active", "readonly", "frozen"):
+            raise AuthError(400, "invalid state")
+        target = self.db.cache.get_by_id(target_account_id)
+        if not target:
+            raise AuthError(404, "account not found")
+
+        # 权限：boss 全权限；lead 只能动本组且只能 active ↔ readonly
+        if actor["role"] == "lead":
+            if target["role"] == "boss":
+                raise AuthError(403, "cannot change boss state")
+            if target["group_id"] != actor["group_id"]:
+                raise AuthError(403, "cannot change account outside your group")
+            if new_state == "frozen":
+                raise AuthError(403, "lead cannot freeze, only boss")
+        elif actor["role"] != "boss":
+            raise AuthError(403, "only boss or lead can change state")
+
+        # 不能冻结自己（防止老板把自己锁死）
+        if target_account_id == actor["account_id"]:
+            raise AuthError(400, "cannot change your own state")
+
+        old_state = target["state"]
+        session_version_delta = 1 if new_state == "frozen" else 0
+        self.db.write(
+            "UPDATE accounts SET state = ?, session_version = session_version + ? WHERE account_id = ?",
+            (new_state, session_version_delta, target_account_id),
+        )
+        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
+        self.db.cache.remove_name(target["display_name"])
+        self.db.cache.put(updated, b"")
+        self.db.audit(actor["account_id"], "set_state", "account", target_account_id,
+                     {"old_state": old_state, "new_state": new_state,
+                      "target_display_name": target["display_name"]})
+        return {"account_id": target_account_id, "old_state": old_state, "new_state": new_state}
+
+    def _public_account(self, account: dict) -> dict:
+        """对外暴露的账号信息（不含 key_hash）。"""
+        return {
+            "account_id": account["account_id"],
+            "display_name": account["display_name"],
+            "role": account["role"],
+            "state": account["state"],
+            "group_id": account["group_id"],
+            "last_seen_at": account.get("last_seen_at"),
+        }
+
+    # ---------- 初始化 ----------
+    def needs_setup(self) -> bool:
+        """空库 → 需要初始化（第一个 boss 账号）。"""
+        row = self.db.read_one("SELECT COUNT(*) AS c FROM accounts WHERE is_deleted = 0")
+        return row["c"] == 0
+
+    def generate_setup_code(self) -> str:
+        """生成一次性初始化码（只在空库时可用，用后即焚）。"""
+        if not self.needs_setup():
+            raise AuthError(403, "setup already done")
+        self._setup_code = "setup_" + secrets.token_hex(16)
+        return self._setup_code
+
+    def setup_boss(self, setup_code: str, display_name: str, ip: str = "") -> dict:
+        """用初始化码创建第一个 boss 账号。"""
+        if not self.needs_setup():
+            raise AuthError(403, "setup already done")
+        if not self._setup_code or not hmac.compare_digest(self._setup_code, setup_code):
+            raise AuthError(401, "invalid setup code")
+        if not display_name or not display_name.strip():
+            raise AuthError(400, "display_name required")
+
+        result = self.create_account(
+            creator={"account_id": "system", "role": "boss", "group_id": None},
+            display_name=display_name.strip(),
+            role="boss",
+        )
+        self._setup_code = None  # 用后即焚
+        self.db.audit("system", "setup_boss", "account", result["account_id"],
+                     {"display_name": display_name.strip(), "ip": ip}, ip)
+        return result

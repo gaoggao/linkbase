@@ -1,0 +1,34 @@
+version: '3.8'
+
+services:
+  linkbase:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: linkbase:latest
+    container_name: linkbase
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8787/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - linkbase-network
+
+networks:
+  linkbase-network:
+    driver: bridge
+
+# Usage:
+#   docker-compose up -d          # Start
+#   docker-compose down            # Stop
+#   docker-compose logs -f        # View logs
+#   docker-compose restart        # Restart

@@ -1,0 +1,499 @@
+"""
+Team Space 主应用：FastAPI 路由。
+
+部署形态：
+  team.ruilvs.com → Caddy(容器) → team-space:8787(本容器) → /opt/team-space/data
+
+API 设计（REST，Bearer 密钥或 session cookie）：
+  POST /api/setup              一次性初始化（空库时，输 setup code 建第一个 boss）
+  POST /api/login             密钥登录（换 session cookie）
+  POST /api/logout             登出
+  GET  /api/me                 当前账号信息
+  GET  /api/groups             列分组（含 rules_text）
+  POST /api/groups             建组（boss）
+  GET  /api/messages           列消息（group_id, since_seq, limit, status）
+  POST /api/messages           发消息（body, mentions, reply_to）
+  PATCH /api/messages/{id}     编辑（body，5 分钟窗口）
+  DELETE /api/messages/{id}   软删
+  DELETE /api/messages/{id}/hard  硬删（boss，留墓碑）
+  PATCH /api/messages/{id}/status  改状态（done 必须填 delivery_note）
+  GET  /api/messages/{id}/revisions  编辑历史
+  GET  /api/unread             未读统计
+  POST /api/read              标记已读（seq）
+  POST /api/files             上传文件（multipart）
+  GET  /api/files             列文件
+  GET  /api/files/{id}/download  下载
+  DELETE /api/files/{id}       删文件（软删；boss 可选硬删）
+  GET  /api/usage             用量（total/percent/warn）
+  POST /api/accounts            创建账号（boss）
+  POST /api/accounts/{id}/reset-key  重置密钥（boss）
+  PATCH /api/accounts/{id}/state    改状态（boss/lead）
+  GET  /api/audit              审计日志（boss）
+  GET  /api/stats              统计（boss）
+  GET  /api/export             一键导出（JSON + CSV，boss）
+  GET  /api/health             健康检查（无鉴权）
+  GET  /api/docs               API 文档页
+
+前端：单页应用（static/index.html + app.js + style.css），无构建步骤。
+"""
+
+import io
+import json
+import os
+import time
+from datetime import datetime
+
+from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException, Response
+from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+
+from .db import Database
+from .auth import AuthService, AuthError, ROLE_MATRIX
+from .services import MessageService, FileCleanupService, STATUS_LABELS, MAIN_GROUP_ID
+
+app = FastAPI(title="Team Space", version="1.0.0", docs_url=None, redoc_url=None)
+
+# 内部工具，不需要 CORS（Caddy 反代同源）。但 agent 可能跨域调 API，放开。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ---------- 初始化 ----------
+db = Database()
+auth = AuthService(db)
+msg_svc = MessageService(db, auth)
+cleanup_svc = FileCleanupService(db)
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
+
+
+@app.on_event("startup")
+def startup():
+    db.load_account_cache()
+    msg_svc.ensure_main_group()
+    cleanup_svc.start()
+
+
+@app.on_event("shutdown")
+def shutdown():
+    cleanup_svc.stop()
+    db.close()
+
+
+# ---------- 异常处理 ----------
+@app.exception_handler(AuthError)
+async def auth_error_handler(request: Request, exc: AuthError):
+    return JSONResponse(status_code=exc.status, content={"error": exc.detail})
+
+
+@app.exception_handler(Exception)
+async def generic_error_handler(request: Request, exc: Exception):
+    # 不泄露堆栈，只记日志
+    import traceback
+    traceback.print_exc()
+    return JSONResponse(status_code=500, content={"error": "internal error"})
+
+
+# ---------- 工具函数 ----------
+def get_client_ip(request: Request) -> str:
+    """取真实 IP（Caddy 反代时看 X-Forwarded-For）。"""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+def get_actor(request: Request) -> dict:
+    """
+    从请求里取当前账号（Bearer 密钥 或 session cookie）。
+    每个请求都校验：状态、会话版本、限流。
+    """
+    ip = get_client_ip(request)
+    ua = request.headers.get("user-agent", "")
+
+    # 1. Bearer 密钥
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        plain_key = auth_header[7:].strip()
+        auth.limiter.check_rate(plain_key[:20])  # 限流用密钥前缀（不泄露全文）
+        result = auth.login_with_key(plain_key, ip, ua)
+        # API 调用不写 session（无状态），直接返回账号
+        return result["account"]
+
+    # 2. Session cookie
+    session_id = request.cookies.get("team_session")
+    if not session_id:
+        raise AuthError(401, "not authenticated")
+    result = auth.login_with_session(session_id, ip)
+    return result["account"]
+
+
+def get_optional_actor(request: Request) -> dict | None:
+    """可选鉴权（健康检查等）。"""
+    try:
+        return get_actor(request)
+    except AuthError:
+        return None
+
+
+def json_ok(data: dict, status: int = 200) -> JSONResponse:
+    return JSONResponse(status_code=status, content=data)
+
+
+# ---------- 健康检查 ----------
+@app.get("/api/health")
+async def health():
+    return {"status": "ok", "time": datetime.now().isoformat(), "version": "1.0.0"}
+
+
+# ---------- 初始化 ----------
+@app.get("/api/setup/status")
+async def setup_status():
+    """是否需要初始化（空库）。"""
+    return {"needs_setup": auth.needs_setup()}
+
+
+@app.post("/api/setup")
+async def setup(request: Request):
+    """一次性初始化：输 setup code 建第一个 boss 账号。"""
+    body = await request.json()
+    setup_code = body.get("setup_code", "")
+    display_name = body.get("display_name", "")
+    ip = get_client_ip(request)
+    result = auth.setup_boss(setup_code, display_name, ip)
+    # 登录（发 session cookie）
+    login_result = auth.login_with_key(result["key"], ip, request.headers.get("user-agent", ""))
+    account_info = {
+        "account_id": result["account_id"],
+        "display_name": result["display_name"],
+        "role": result["role"],
+        "state": "active",
+        "group_id": None,
+    }
+    resp = json_ok({"account": account_info, "key": result["key"], "note": "save this key, shown once"})
+    resp.set_cookie("team_session", login_result["session_id"],
+                   httponly=True, samesite="lax", max_age=30*24*3600)
+    return resp
+
+
+@app.post("/api/setup/generate-code")
+async def generate_setup_code(request: Request):
+    """生成一次性 setup code（只有空库时可用，且需要已有 boss？—— 不，空库时谁都能生成）。"""
+    if not auth.needs_setup():
+        raise AuthError(403, "setup already done")
+    code = auth.generate_setup_code()
+    return {"setup_code": code, "note": "use this code once at /api/setup, then it is burned"}
+
+
+# ---------- 登录 ----------
+@app.post("/api/login")
+async def login(request: Request):
+    """密钥登录。"""
+    body = await request.json()
+    key = body.get("key", "")
+    ip = get_client_ip(request)
+    ua = request.headers.get("user-agent", "")
+    result = auth.login_with_key(key, ip, ua)
+    resp = json_ok({"account": result["account"]})
+    resp.set_cookie("team_session", result["session_id"],
+                   httponly=True, samesite="lax", max_age=30*24*3600)
+    return resp
+
+
+@app.post("/api/logout")
+async def logout(request: Request):
+    """登出。"""
+    session_id = request.cookies.get("team_session")
+    if session_id:
+        auth.logout(session_id)
+    resp = json_ok({"ok": True})
+    resp.delete_cookie("team_session")
+    return resp
+
+
+@app.get("/api/me")
+async def me(request: Request):
+    """当前账号信息 + 权限矩阵。"""
+    actor = get_actor(request)
+    matrix = ROLE_MATRIX.get(actor["role"], {})
+    return {"account": actor, "permissions": matrix}
+
+
+# ---------- 分组 ----------
+@app.get("/api/groups")
+async def list_groups(request: Request):
+    actor = get_actor(request)
+    groups = msg_svc.list_groups(actor)
+    return {"groups": groups}
+
+
+@app.post("/api/groups")
+async def create_group(request: Request):
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.create_group(actor, body.get("name", ""), body.get("rules_text", ""))
+    return json_ok(result, 201)
+
+
+# ---------- 消息 ----------
+@app.get("/api/messages")
+async def list_messages(request: Request):
+    actor = get_actor(request)
+    group_id = request.query_params.get("group_id", MAIN_GROUP_ID)
+    since_seq = int(request.query_params.get("since_seq", 0))
+    limit = int(request.query_params.get("limit", 50))
+    status_filter = request.query_params.get("status")
+    result = msg_svc.list_messages(actor, group_id, since_seq, limit, status_filter)
+    return result
+
+
+@app.post("/api/messages")
+async def post_message(request: Request):
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.post_message(
+        actor,
+        body.get("group_id", MAIN_GROUP_ID),
+        body.get("body", ""),
+        body.get("mentions"),
+        body.get("reply_to"),
+        body.get("kind", "text"),
+    )
+    return json_ok(result, 201)
+
+
+@app.patch("/api/messages/{msg_id}")
+async def edit_message(request: Request, msg_id: str):
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.edit_message(actor, msg_id, body.get("body", ""))
+    return result
+
+
+@app.delete("/api/messages/{msg_id}")
+async def delete_message(request: Request, msg_id: str):
+    actor = get_actor(request)
+    result = msg_svc.delete_message(actor, msg_id)
+    return result
+
+
+@app.delete("/api/messages/{msg_id}/hard")
+async def hard_delete_message(request: Request, msg_id: str):
+    actor = get_actor(request)
+    result = msg_svc.hard_delete_message(actor, msg_id)
+    return result
+
+
+@app.patch("/api/messages/{msg_id}/status")
+async def set_status(request: Request, msg_id: str):
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.set_status(
+        actor, msg_id,
+        body.get("status", ""),
+        body.get("delivery_note", ""),
+    )
+    return result
+
+
+@app.get("/api/messages/{msg_id}/revisions")
+async def get_revisions(request: Request, msg_id: str):
+    actor = get_actor(request)
+    revisions = msg_svc.get_message_revisions(actor, msg_id)
+    return {"revisions": revisions}
+
+
+# ---------- 未读 ----------
+@app.get("/api/unread")
+async def get_unread(request: Request):
+    actor = get_actor(request)
+    return msg_svc.get_unread(actor)
+
+
+@app.post("/api/read")
+async def mark_read(request: Request):
+    actor = get_actor(request)
+    body = await request.json()
+    seq = int(body.get("seq", 0))
+    return msg_svc.mark_read(actor, seq)
+
+
+# ---------- 文件 ----------
+@app.post("/api/files")
+async def upload_file(request: Request, file: UploadFile = File(...)):
+    actor = get_actor(request)
+    # 声明式参数：file 自动解析为 UploadFile
+    data = await file.read()
+    # 可选字段：msg_id（从 form 里取）
+    form = await request.form()
+    msg_id = form.get("msg_id")
+    result = msg_svc.upload_file(
+        actor,
+        file.filename or "unnamed",
+        file.content_type or "application/octet-stream",
+        data,
+        msg_id,
+    )
+    return json_ok(result, 201)
+
+
+@app.get("/api/files")
+async def list_files(request: Request):
+    actor = get_actor(request)
+    limit = int(request.query_params.get("limit", 100))
+    return msg_svc.list_files(actor, limit)
+
+
+@app.get("/api/files/{file_id}/download")
+async def download_file(request: Request, file_id: str):
+    actor = get_actor(request)
+    data, content_type, filename = msg_svc.download_file(actor, file_id)
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.delete("/api/files/{file_id}")
+async def delete_file(request: Request, file_id: str):
+    actor = get_actor(request)
+    # boss 可选硬删（query param hard=1）
+    hard = request.query_params.get("hard") == "1"
+    actor_with_hard = dict(actor)
+    actor_with_hard["hard_delete_files"] = hard
+    result = msg_svc.delete_file(actor_with_hard, file_id)
+    return result
+
+
+@app.get("/api/usage")
+async def get_usage(request: Request):
+    actor = get_actor(request)
+    return msg_svc.get_usage()
+
+
+# ---------- 账号管理 ----------
+@app.post("/api/accounts")
+async def create_account(request: Request):
+    actor = get_actor(request)
+    body = await request.json()
+    result = auth.create_account(
+        actor,
+        body.get("display_name", ""),
+        body.get("role", "member"),
+        body.get("group_id"),
+    )
+    return json_ok(result, 201)
+
+
+@app.post("/api/accounts/{account_id}/reset-key")
+async def reset_key(request: Request, account_id: str):
+    actor = get_actor(request)
+    result = auth.reset_key(actor, account_id)
+    return result
+
+
+@app.patch("/api/accounts/{account_id}/state")
+async def set_state(request: Request, account_id: str):
+    actor = get_actor(request)
+    body = await request.json()
+    result = auth.set_state(actor, account_id, body.get("state", ""))
+    return result
+
+
+# ---------- 审计 / 统计 ----------
+@app.get("/api/audit")
+async def get_audit(request: Request):
+    actor = get_actor(request)
+    auth.require_role(actor, "view_audit")
+    limit = int(request.query_params.get("limit", 100))
+    offset = int(request.query_params.get("offset", 0))
+    rows = db.read(
+        "SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        (limit, offset))
+    return {"audit": rows, "total": db.read_one("SELECT COUNT(*) AS c FROM audit_log")["c"]}
+
+
+@app.get("/api/stats")
+async def get_stats(request: Request):
+    actor = get_actor(request)
+    auth.require_role(actor, "view_audit")
+    # 每人发帖数
+    post_counts = db.read(
+        "SELECT author_id, COUNT(*) AS c FROM messages WHERE is_hard_deleted = 0 GROUP BY author_id")
+    # 待处理积压
+    pending = db.read_one("SELECT COUNT(*) AS c FROM messages WHERE status = 'pending' AND is_hard_deleted = 0")
+    # 各组消息数
+    group_counts = db.read(
+        "SELECT group_id, COUNT(*) AS c FROM messages WHERE is_hard_deleted = 0 GROUP BY group_id")
+    return {
+        "post_counts": post_counts,
+        "pending_count": pending["c"],
+        "group_counts": group_counts,
+        "usage": msg_svc.get_usage(),
+    }
+
+
+# ---------- 导出 ----------
+@app.get("/api/export")
+async def export_all(request: Request):
+    """一键导出：全量消息 JSON + 文件清单 CSV（打包下载）。"""
+    actor = get_actor(request)
+    auth.require_role(actor, "view_audit")  # 只有 boss 能导出
+    # 消息全量
+    messages = db.read("SELECT * FROM messages ORDER BY seq ASC")
+    # 文件清单
+    files = db.read("SELECT * FROM files ORDER BY seq ASC")
+    # 账号
+    accounts = db.read("SELECT account_id, display_name, role, state, group_id, created_at FROM accounts")
+    # 打包 JSON
+    export_data = {
+        "exported_at": datetime.now().isoformat(),
+        "exported_by": actor["display_name"],
+        "messages": messages,
+        "files": files,
+        "accounts": accounts,
+    }
+    json_bytes = json.dumps(export_data, ensure_ascii=False, indent=2).encode("utf-8")
+    # CSV 文件清单
+    csv_lines = ["file_id,filename,size_bytes,uploader_id,created_at"]
+    for f in files:
+        csv_lines.append(f"{f['file_id']},{f['filename']},{f['size_bytes']},{f['uploader_id']},{f['created_at']}")
+    csv_bytes = "\n".join(csv_lines).encode("utf-8")
+    # 打包 zip
+    import zipfile
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("export.json", json_bytes)
+        zf.writestr("files.csv", csv_bytes)
+    zip_bytes = zip_buf.getvalue()
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="team-export-{ts}.zip"'},
+    )
+
+
+# ---------- API 文档 ----------
+@app.get("/api/docs", response_class=HTMLResponse)
+async def api_docs():
+    """API 文档页（静态 HTML）。"""
+    docs_path = os.path.join(STATIC_DIR, "api-docs.html")
+    if os.path.exists(docs_path):
+        with open(docs_path, "r", encoding="utf-8") as f:
+            return HTMLResponse(f.read())
+    return HTMLResponse("<h1>API docs not found</h1>")
+
+
+# ---------- 前端静态文件 ----------
+if os.path.isdir(STATIC_DIR):
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+else:
+    @app.get("/")
+    async def root():
+        return HTMLResponse("<h1>Team Space</h1><p>static files not found</p>")

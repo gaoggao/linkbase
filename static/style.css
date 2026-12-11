@@ -1,0 +1,123 @@
+/* Team Space 样式：简洁实用，不追求漂亮 */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 14px; color: #333; background: #f5f5f5; }
+
+/* 视图切换 */
+.view { min-height: 100vh; }
+
+/* 初始化页 */
+#setup-view { display: flex; align-items: center; justify-content: center; background: #e8e8e8; }
+.setup-card { background: #fff; padding: 40px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); width: 400px; }
+.setup-card h1 { margin-bottom: 10px; font-size: 24px; }
+.setup-card .muted { color: #666; margin-bottom: 20px; }
+
+/* 登录页 */
+#login-view { display: flex; align-items: center; justify-content: center; background: #2c3e50; }
+.login-card { background: #fff; padding: 40px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); width: 380px; }
+.login-card h1 { margin-bottom: 10px; font-size: 24px; text-align: center; }
+.login-card .muted { color: #666; margin-bottom: 20px; text-align: center; }
+
+/* 表单 */
+.form-group { margin-bottom: 16px; }
+.form-group label { display: block; margin-bottom: 6px; font-weight: 500; color: #555; }
+.form-group input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+.form-group input:focus { outline: none; border-color: #4a90e2; }
+
+/* 按钮 */
+.btn-primary { background: #4a90e2; color: #fff; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer; font-size: 14px; width: 100%; }
+.btn-primary:hover { background: #357abd; }
+.btn-secondary { background: #e8e8e8; color: #333; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.btn-secondary:hover { background: #d8d8d8; }
+.btn-small { background: #4a90e2; color: #fff; border: none; padding: 4px 10px; border-radius: 3px; cursor: pointer; font-size: 12px; }
+.btn-close { background: none; border: none; font-size: 24px; cursor: pointer; color: #999; }
+.btn-close:hover { color: #333; }
+
+/* 错误/结果提示 */
+.error-box { background: #fee; color: #c33; padding: 10px; border-radius: 4px; margin-top: 10px; font-size: 13px; }
+.result-box { background: #efe; color: #363; padding: 10px; border-radius: 4px; margin-top: 10px; font-size: 13px; word-break: break-all; }
+
+/* 顶部栏 */
+.topbar { background: #fff; border-bottom: 1px solid #e0e0e0; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 100; }
+.topbar-left { display: flex; align-items: center; gap: 16px; }
+.logo { font-size: 18px; font-weight: 600; color: #333; }
+.quota-warning { background: #fff3cd; color: #856404; padding: 6px 12px; border-radius: 4px; font-size: 13px; }
+.topbar-right { display: flex; align-items: center; gap: 12px; }
+.unread-badge { background: #e74c3c; color: #fff; padding: 4px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+.user-name { color: #666; font-size: 13px; }
+
+/* 主布局 */
+.main-layout { display: flex; height: calc(100vh - 57px); }
+
+/* 侧边栏 */
+.sidebar { width: 240px; background: #fff; border-right: 1px solid #e0e0e0; display: flex; flex-direction: column; }
+.sidebar-header { padding: 16px; border-bottom: 1px solid #e0e0e0; display: flex; justify-content: space-between; align-items: center; }
+.sidebar-header h3 { font-size: 14px; color: #666; }
+.group-list { flex: 1; overflow-y: auto; padding: 8px; }
+.group-item { padding: 12px; margin-bottom: 4px; border-radius: 4px; cursor: pointer; transition: background 0.2s; }
+.group-item:hover { background: #f5f5f5; }
+.group-item.active { background: #e3f2fd; color: #1976d2; font-weight: 500; }
+.group-item .group-name { font-size: 14px; }
+.group-item .group-meta { font-size: 12px; color: #999; margin-top: 4px; }
+.group-item .unread-dot { display: inline-block; width: 8px; height: 8px; background: #e74c3c; border-radius: 50%; margin-left: 6px; }
+.sidebar-footer { padding: 12px; border-top: 1px solid #e0e0e0; display: flex; flex-direction: column; gap: 8px; }
+
+/* 内容区 */
+.content { flex: 1; display: flex; flex-direction: column; background: #f5f5f5; }
+.group-rules { background: #fff8e1; border-bottom: 1px solid #ffe082; padding: 12px 20px; font-size: 13px; color: #666; white-space: pre-wrap; }
+.message-list { flex: 1; overflow-y: auto; padding: 20px; }
+
+/* 消息卡片 */
+.message-card { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+.message-card.deleted { opacity: 0.6; background: #f5f5f5; }
+.message-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
+.message-author { font-weight: 600; color: #333; }
+.message-time { color: #999; font-size: 12px; }
+.message-body { line-height: 1.6; color: #333; word-break: break-word; }
+.message-body a { color: #4a90e2; text-decoration: none; }
+.message-body a:hover { text-decoration: underline; }
+.message-mentions { color: #4a90e2; font-weight: 500; }
+.message-status { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 12px; margin-left: 8px; }
+.status-pending { background: #fff3cd; color: #856404; }
+.status-in_progress { background: #d1ecf1; color: #0c5460; }
+.status-done { background: #d4edda; color: #155724; }
+.status-review { background: #e2d5f1; color: #4a2c6d; }
+.status-reverted { background: #f8d7da; color: #721c24; }
+.message-actions { margin-top: 8px; display: flex; gap: 8px; }
+.message-actions button { background: none; border: none; color: #999; cursor: pointer; font-size: 12px; padding: 4px 8px; }
+.message-actions button:hover { color: #333; background: #f5f5f5; border-radius: 3px; }
+.message-revisions { margin-top: 8px; padding: 8px; background: #f9f9f9; border-radius: 4px; font-size: 12px; color: #666; }
+.file-attachment { display: inline-block; margin-top: 8px; padding: 8px 12px; background: #f5f5f5; border-radius: 4px; font-size: 13px; }
+.file-attachment a { color: #4a90e2; text-decoration: none; }
+.file-attachment a:hover { text-decoration: underline; }
+
+/* 输入区 */
+.composer { background: #fff; border-top: 1px solid #e0e0e0; padding: 16px 20px; }
+.composer textarea { width: 100%; border: 1px solid #ddd; border-radius: 4px; padding: 10px; font-size: 14px; resize: vertical; font-family: inherit; }
+.composer textarea:focus { outline: none; border-color: #4a90e2; }
+.composer-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+.file-label { cursor: pointer; color: #666; font-size: 13px; }
+.file-label:hover { color: #333; }
+
+/* 弹窗 */
+.modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.modal-content { background: #fff; border-radius: 8px; width: 600px; max-height: 80vh; display: flex; flex-direction: column; }
+.modal-header { padding: 16px 20px; border-bottom: 1px solid #e0e0e0; display: flex; justify-content: space-between; align-items: center; }
+.modal-header h2 { font-size: 18px; }
+.modal-tabs { display: flex; border-bottom: 1px solid #e0e0e0; }
+.tab { background: none; border: none; padding: 12px 20px; cursor: pointer; font-size: 14px; color: #666; border-bottom: 2px solid transparent; }
+.tab.active { color: #4a90e2; border-bottom-color: #4a90e2; }
+.modal-body { flex: 1; overflow-y: auto; padding: 20px; }
+
+/* 管理后台表格 */
+.admin-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.admin-table th, .admin-table td { padding: 10px; text-align: left; border-bottom: 1px solid #e0e0e0; }
+.admin-table th { background: #f5f5f5; font-weight: 600; color: #666; }
+.admin-table tr:hover { background: #f9f9f9; }
+
+/* 响应式（手机端） */
+@media (max-width: 768px) {
+  .sidebar { width: 200px; }
+  .modal-content { width: 90%; }
+  .topbar { padding: 10px 12px; }
+  .message-list { padding: 12px; }
+}
