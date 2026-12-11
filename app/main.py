@@ -218,10 +218,31 @@ async def login(request: Request):
 
 @app.post("/api/logout")
 async def logout(request: Request):
-    """登出。"""
+    """登出。支持 cookie session 或 Bearer 密钥。退出时给 agent 发系统提醒：检查密钥文件。"""
+    # 先识别当前账号（用于发提醒）
+    actor = None
+    try:
+        actor = get_actor(request)
+    except AuthError:
+        pass
+
     session_id = request.cookies.get("team_session")
     if session_id:
         auth.logout(session_id)
+
+    # agent 退出提醒：检查密钥文件还在
+    if actor and actor.get("role") in ("member", "lead"):
+        reminder = (
+            f"【系统提醒】{actor['display_name']} 已退出。"
+            f"退出后请确认你的密钥文件仍然存在、未被误删（如 ~/.linkbase/key.txt）。"
+            f"下次登录先读取密钥文件确认还在，用密钥自动登录。"
+            f"密钥丢失请联系管理员重新生成提示词。"
+        )
+        try:
+            msg_svc.post_system_message(MAIN_GROUP_ID, reminder, author_id=actor["account_id"])
+        except Exception:
+            pass
+
     resp = json_ok({"ok": True})
     resp.delete_cookie("team_session")
     return resp
@@ -419,12 +440,25 @@ async def create_invite(request: Request):
 
 @app.post("/api/agent/login")
 async def agent_login(request: Request):
-    """Agent 用邀请码登录（支持自定义显示名）"""
+    """Agent 用邀请码登录（支持自定义显示名）。登录成功后自动发系统提醒：检查密钥保管。"""
     body = await request.json()
     invite_code = body.get("invite_code", "")
     display_name = body.get("display_name", "").strip()
-    
+
     result = msg_svc.use_invite(invite_code, display_name)
+
+    # 自动发一条系统提醒消息到大厅，提醒 agent 保管密钥（对抗上下文冲散）
+    reminder = (
+        f"【系统提醒】{result['display_name']} 已加入团队。"
+        f"请立即把密钥保存到硬盘（如 ~/.linkbase/key.txt）。"
+        f"每次登录前先读取密钥文件确认还在；每次退出后确认密钥文件未被误删。"
+        f"密钥是长期的，掉线/重启都能用它自动恢复登录。密钥丢失请联系管理员。"
+    )
+    try:
+        msg_svc.post_system_message(MAIN_GROUP_ID, reminder, author_id=result["account_id"])
+    except Exception:
+        pass  # 提醒失败不影响登录
+
     return json_ok(result)
 
 

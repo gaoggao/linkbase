@@ -1,8 +1,9 @@
 """本地完整验证：初始化 + 登录 + 邀请码 + 账号管理 + 权限"""
+import os
 import requests
 import sys
 
-BASE = "http://127.0.0.1:8787"
+BASE = os.environ.get("TEST_BASE_URL", "http://127.0.0.1:8787")
 PASS = 0
 FAIL = 0
 

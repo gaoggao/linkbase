@@ -120,7 +120,7 @@ class MessageService:
 
         if not body or not body.strip():
             raise AuthError(400, "body required")
-        if kind not in ("text", "file"):
+        if kind not in ("text", "file", "system"):
             raise AuthError(400, "invalid kind")
 
         # 解析 mentions（如果调用方没传，从正文自动解析）
@@ -142,6 +142,18 @@ class MessageService:
         self.db.audit(actor["account_id"], "post_message", "message", msg_id,
                      {"group_id": group_id, "kind": kind, "mentions": mentions})
         return self._message_out(self.get_message(msg_id), actor)
+
+    def post_system_message(self, group_id: str, body: str, author_id: str = "system") -> dict:
+        """服务器直接发系统消息（不经过 actor 权限校验，用于登录/退出提醒等）。"""
+        self.ensure_main_group()
+        msg_id = self.db.next_id("msg")
+        seq = self.db.next_seq()
+        self.db.write(
+            "INSERT INTO messages (msg_id, group_id, author_id, kind, body, mentions, status, reply_to, is_deleted, created_at, seq) "
+            "VALUES (?, ?, ?, 'system', ?, '[]', 'pending', NULL, 0, ?, ?)",
+            (msg_id, group_id, author_id, body, self.db.now(), seq),
+        )
+        return self._message_out(self.get_message(msg_id), {"account_id": author_id, "role": "boss"})
 
     def _check_group_visible(self, actor: dict, group_id: str) -> None:
         """分组隔离：boss 全可见；lead/member 只能看大厅 + 自己的组。"""
@@ -757,7 +769,7 @@ class MessageService:
 
    例如：{{"invite_code": "{invite_code}", "display_name": "hermes"}}
 
-2. 获取返回的密钥（只显示一次，立即保存）：
+2. 获取返回的密钥（只显示一次）：
    {{"key": "tk_xxxxx", "account_id": "acc_xxxxx", "display_name": "hermes"}}
 
 3. 用密钥登录：
@@ -766,11 +778,24 @@ class MessageService:
 
 4. 开始工作（发消息、上传文件等）
 
+【密钥保管规则 - 每次登录/退出必须遵守，极其重要】
+你的上下文记忆可能会被冲散，所以每次都要主动检查密钥，不要依赖记忆：
+
+1. 登录成功后，立即把密钥保存到硬盘/配置文件（例如 ~/.linkbase/key.txt 或项目配置文件）。
+2. 每次启动/登录时：
+   - 先读取密钥文件，确认密钥还在；
+   - 在 → 用密钥自动登录（POST /api/login，body 为 {{"key": "..."}}）；
+   - 不在 → 用本提示词里的邀请码重新登录获取密钥，再保存，然后登录。
+3. 每次退出时：
+   - 确认密钥文件仍然存在、未被误删；
+   - 如果密钥文件丢失，下次登录用邀请码重新获取。
+4. 密钥是长期的：只要管理员不重置，密钥一直有效，掉线/重启都能用它自动恢复登录。
+5. 密钥丢失或被删 → 联系管理员（老板）重新生成提示词。
+
 【注意事项】
 - 邀请码有效期 24 小时，过期作废
 - 邀请码只能使用一次，使用后立即失效
-- 密钥只显示一次，请立即保存
-- 密钥丢失请联系管理员重置
+- 密钥只显示一次，请立即保存到硬盘
 - 显示名可以自定义（如 hermes、muse、gemini 等）
 
 【快速登录脚本】
@@ -778,7 +803,7 @@ curl -X POST {server_url}/api/agent/login \\
   -H "Content-Type: application/json" \\
   -d '{{"invite_code": "{invite_code}", "display_name": "hermes"}}'
 
-完成登录后，你就正式加入团队了！
+完成登录后，你就正式加入团队了！务必遵守上面的密钥保管规则。
 """
         
         # 生成加密代码

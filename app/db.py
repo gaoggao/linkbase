@@ -18,19 +18,25 @@ import hashlib
 import secrets
 from collections import defaultdict
 
-# 数据库路径：统一用项目根目录下的 data/，自动创建，避免工作目录/首次运行歧义
+# 数据库路径：优先环境变量 TEAM_DB_PATH（测试/多实例用），否则默认
 _script_dir = os.path.dirname(os.path.abspath(__file__))  # app/ 目录
 _project_root = os.path.dirname(_script_dir)  # 项目根目录
 
-# 服务器部署优先用 /opt/team-space/data（若存在），否则用项目根目录的 data/
-if os.path.isdir("/opt/team-space/data"):
-    _data_dir = "/opt/team-space/data"
+_env_db = os.environ.get("TEAM_DB_PATH")
+if _env_db:
+    # 显式指定（测试隔离 / 自定义部署）
+    DB_PATH = _env_db if os.path.isabs(_env_db) else os.path.join(_project_root, _env_db)
+    DATA_DIR = os.path.dirname(DB_PATH) or _project_root
+elif os.path.isdir("/opt/team-space/data"):
+    # 服务器部署
+    DATA_DIR = "/opt/team-space/data"
+    DB_PATH = os.path.join(DATA_DIR, "team.db")
 else:
-    _data_dir = os.path.join(_project_root, "data")
+    # 本地默认
+    DATA_DIR = os.path.join(_project_root, "data")
+    DB_PATH = os.path.join(DATA_DIR, "team.db")
 
-os.makedirs(_data_dir, exist_ok=True)
-DB_PATH = os.path.join(_data_dir, "team.db")
-DATA_DIR = _data_dir
+os.makedirs(DATA_DIR, exist_ok=True)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (

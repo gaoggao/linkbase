@@ -18,7 +18,7 @@ from collections import defaultdict
 
 from .db import Database
 
-SESSION_TTL = 30 * 24 * 3600  # 30 天滑动续期
+SESSION_TTL = 90 * 24 * 3600  # 90 天滑动续期（人记密码更省心；agent 用密钥不受影响）
 
 # 角色权限矩阵：True = 允许
 ROLE_MATRIX = {

@@ -1,8 +1,9 @@
 """验证新登录方式：密码登录（人）+ 密钥登录（agent）+ 邀请码"""
+import os
 import requests
 import sys
 
-BASE = "http://127.0.0.1:8787"
+BASE = os.environ.get("TEST_BASE_URL", "http://127.0.0.1:8787")
 PASS = 0
 FAIL = 0
 
