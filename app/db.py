@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   account_id     TEXT PRIMARY KEY,          -- acc_xxx 内部 ID
   display_name   TEXT NOT NULL,             -- 界面上显示的名字
   role     NOT NULL,                        -- boss / lead / member
-  key_hash     TEXT NOT NULL,                -- sha256(密钥 + salt)，salt 仅内存
+  key_hash     TEXT,                            -- sha256(密钥 + salt)，agent 用；人登录可为空
+  password_hash TEXT,                         -- sha256(密码 + salt)，人（管理员）登录用；agent 可为空
   state        NOT NULL DEFAULT 'active',   -- active / readonly / frozen
   session_version  INTEGER NOT NULL DEFAULT 1,
   group_id     TEXT,                         -- 所属分组，老板为 NULL
@@ -273,10 +274,18 @@ class Database:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.executescript(APPEND_ONLY_TRIGGERS)
         self.conn.commit()
         self.cache = AccountCache()
         self._write_lock = threading.Lock()
+
+    def _migrate(self):
+        """兼容旧库：补上后加的字段（password_hash 等），不删库重建。"""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(accounts)").fetchall()}
+        if "password_hash" not in cols:
+            self.conn.execute("ALTER TABLE accounts ADD COLUMN password_hash TEXT")
+        # key_hash 现在允许为空（人登录用密码），旧库已是 TEXT，无需改
 
     # ---------- 基础 ----------
     def now(self) -> str:

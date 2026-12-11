@@ -118,7 +118,7 @@ class AuthService:
         self._session_lock = threading.Lock()
         self._setup_code = None  # 一次性初始化码（空库时生成）
 
-    # ---------- 密钥 ----------
+    # ---------- 密钥 / 密码 ----------
     def generate_key(self) -> str:
         return "tk_" + secrets.token_hex(32)
 
@@ -127,7 +127,51 @@ class AuthService:
         fixed_salt = get_fixed_salt()
         return hashlib.sha256((fixed_salt + plain_key).encode()).hexdigest()
 
+    def hash_password(self, password: str) -> str:
+        """密码哈希：sha256(固定盐 + 密码)。人（管理员）登录用。"""
+        from .db import get_fixed_salt
+        fixed_salt = get_fixed_salt()
+        return hashlib.sha256((fixed_salt + "pwd:" + password).encode()).hexdigest()
+
     # ---------- 登录 ----------
+    def login_with_password(self, display_name: str, password: str, ip: str = "", user_agent: str = "") -> dict:
+        """
+        密码登录（人/管理员用）：用户名 + 密码。
+        只允许有 password_hash 的账号用密码登录（即管理员类账号）。
+        """
+        self.limiter.check_ip_lock(ip)
+
+        account = self.db.cache.get_by_name(display_name.strip())
+        if not account or not account.get("password_hash"):
+            self.limiter.record_fail(ip)
+            raise AuthError(401, "invalid username or password")
+
+        if not hmac.compare_digest(account["password_hash"], self.hash_password(password)):
+            self.limiter.record_fail(ip)
+            raise AuthError(401, "invalid username or password")
+
+        self.limiter.clear_fail(ip)
+        self._check_state(account, ip)
+
+        session_id = self.db.next_id("ses")
+        expires = time.time() + SESSION_TTL
+        with self._session_lock:
+            self._sessions[session_id] = {
+                "account_id": account["account_id"],
+                "version": account["session_version"],
+                "expires": expires,
+            }
+        self.db.write(
+            "INSERT INTO sessions (session_id, account_id, session_version, created_at, expires_at, last_active, ip, user_agent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, account["account_id"], account["session_version"],
+             self.db.now(), time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(expires)),
+             self.db.now(), ip, user_agent[:200]),
+        )
+        self.db.audit(account["account_id"], "login", "account", account["account_id"],
+                     {"method": "password", "ip": ip}, ip)
+        return {"session_id": session_id, "account": self._public_account(account)}
+
     def login_with_key(self, plain_key: str, ip: str = "", user_agent: str = "") -> dict:
         """
         密钥登录：查哈希 → 校验状态 → 发会话。
@@ -135,10 +179,12 @@ class AuthService:
         """
         self.limiter.check_ip_lock(ip)
 
-        # 遍历账号缓存找匹配哈希
+        # 遍历账号缓存找匹配哈希（跳过无密钥的账号，如纯密码登录的管理员）
+        target_hash = self.hash_key(plain_key)
         account = None
         for row in self.db.cache.all():
-            if hmac.compare_digest(row["key_hash"], self.hash_key(plain_key)):
+            kh = row.get("key_hash")
+            if kh and hmac.compare_digest(kh, target_hash):
                 account = row
                 break
         if not account:
@@ -354,21 +400,34 @@ class AuthService:
         self._setup_code = "setup_" + secrets.token_hex(16)
         return self._setup_code
 
-    def setup_boss(self, setup_code: str, display_name: str, ip: str = "") -> dict:
-        """用初始化码创建第一个 boss 账号。"""
+    def setup_boss(self, setup_code: str, display_name: str, password: str, ip: str = "") -> dict:
+        """用初始化码创建第一个 boss 账号（用户名 + 密码，人登录用）。"""
         if not self.needs_setup():
             raise AuthError(403, "setup already done")
         if not self._setup_code or not hmac.compare_digest(self._setup_code, setup_code):
             raise AuthError(401, "invalid setup code")
         if not display_name or not display_name.strip():
             raise AuthError(400, "display_name required")
+        if not password or len(password) < 6:
+            raise AuthError(400, "password must be at least 6 characters")
+        if self.db.cache.get_by_name(display_name.strip()):
+            raise AuthError(409, "display_name already exists")
 
-        result = self.create_account(
-            creator={"account_id": "system", "role": "boss", "group_id": None},
-            display_name=display_name.strip(),
-            role="boss",
+        account_id = self.db.next_id("acc")
+        password_hash = self.hash_password(password)
+
+        self.db.write(
+            "INSERT INTO accounts (account_id, display_name, role, key_hash, password_hash, state, session_version, group_id, created_at, created_by) "
+            "VALUES (?, ?, 'boss', NULL, ?, 'active', 1, NULL, ?, 'system')",
+            (account_id, display_name.strip(), password_hash, self.db.now()),
         )
+        self.db.cache.put(self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (account_id,)), b"")
         self._setup_code = None  # 用后即焚
-        self.db.audit("system", "setup_boss", "account", result["account_id"],
+        self.db.audit("system", "setup_boss", "account", account_id,
                      {"display_name": display_name.strip(), "ip": ip}, ip)
-        return result
+        return {
+            "account_id": account_id,
+            "display_name": display_name.strip(),
+            "role": "boss",
+            "note": "boss account created, login with username + password",
+        }

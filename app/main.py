@@ -160,14 +160,16 @@ async def setup_status():
 
 @app.post("/api/setup")
 async def setup(request: Request):
-    """一次性初始化：输 setup code 建第一个 boss 账号。"""
+    """一次性初始化：输 setup code + 用户名 + 密码，建第一个 boss 账号（人登录用）。"""
     body = await request.json()
     setup_code = body.get("setup_code", "")
     display_name = body.get("display_name", "")
+    password = body.get("password", "")
     ip = get_client_ip(request)
-    result = auth.setup_boss(setup_code, display_name, ip)
-    # 登录（发 session cookie）
-    login_result = auth.login_with_key(result["key"], ip, request.headers.get("user-agent", ""))
+    result = auth.setup_boss(setup_code, display_name, password, ip)
+    # 直接用密码登录（发 session cookie）
+    login_result = auth.login_with_password(result["display_name"], password, ip,
+                                             request.headers.get("user-agent", ""))
     account_info = {
         "account_id": result["account_id"],
         "display_name": result["display_name"],
@@ -175,7 +177,7 @@ async def setup(request: Request):
         "state": "active",
         "group_id": None,
     }
-    resp = json_ok({"account": account_info, "key": result["key"], "note": "save this key, shown once"})
+    resp = json_ok({"account": account_info, "note": "login with username + password"})
     resp.set_cookie("team_session", login_result["session_id"],
                    httponly=True, samesite="lax", max_age=30*24*3600)
     return resp
@@ -183,7 +185,7 @@ async def setup(request: Request):
 
 @app.post("/api/setup/generate-code")
 async def generate_setup_code(request: Request):
-    """生成一次性 setup code（只有空库时可用，且需要已有 boss？—— 不，空库时谁都能生成）。"""
+    """生成一次性 setup code（只有空库时可用）。"""
     if not auth.needs_setup():
         raise AuthError(403, "setup already done")
     code = auth.generate_setup_code()
@@ -193,12 +195,21 @@ async def generate_setup_code(request: Request):
 # ---------- 登录 ----------
 @app.post("/api/login")
 async def login(request: Request):
-    """密钥登录。"""
+    """登录：支持 用户名+密码（人） 或 密钥（agent）。自动识别。"""
     body = await request.json()
-    key = body.get("key", "")
     ip = get_client_ip(request)
     ua = request.headers.get("user-agent", "")
-    result = auth.login_with_key(key, ip, ua)
+
+    # 自动识别：有 key 字段 → 密钥登录（agent）；有 username+password → 密码登录（人）
+    if body.get("key"):
+        result = auth.login_with_key(body["key"], ip, ua)
+    elif body.get("username") and body.get("password"):
+        result = auth.login_with_password(body["username"], body["password"], ip, ua)
+    elif body.get("display_name") and body.get("password"):
+        result = auth.login_with_password(body["display_name"], body["password"], ip, ua)
+    else:
+        raise AuthError(400, "provide key (agent) or username+password (human)")
+
     resp = json_ok({"account": result["account"]})
     resp.set_cookie("team_session", result["session_id"],
                    httponly=True, samesite="lax", max_age=30*24*3600)

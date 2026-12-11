@@ -104,26 +104,30 @@ async function generateSetupCode() {
 async function doSetup() {
   const setupCode = document.getElementById('setup-code').value.trim();
   const displayName = document.getElementById('setup-name').value.trim();
+  const password = document.getElementById('setup-password').value;
+  const password2 = document.getElementById('setup-password2').value;
   if (!setupCode || !displayName) {
-    alert('请填写完整');
+    alert('请填写初始化码和用户名');
+    return;
+  }
+  if (!password || password.length < 6) {
+    alert('密码至少 6 位');
+    return;
+  }
+  if (password !== password2) {
+    alert('两次密码不一致');
     return;
   }
   try {
     const resp = await fetch('/api/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ setup_code: setupCode, display_name: displayName }),
+      body: JSON.stringify({ setup_code: setupCode, display_name: displayName, password: password }),
     });
     const data = await resp.json();
     if (resp.ok) {
-      const resultBox = document.getElementById('setup-result');
-      resultBox.style.display = 'block';
-      resultBox.innerHTML = `<strong>老板账号创建成功！</strong><br>密钥（只显示一次，请立即保存）：<br><code>${data.key}</code><br><br>点击确定进入主界面`;
       currentUser = data.account;
-      setTimeout(() => {
-        alert('请立即保存上方密钥！');
-        showMain();
-      }, 100);
+      showMain();
     } else {
       alert('初始化失败：' + (data.error || 'unknown'));
     }
@@ -134,16 +138,17 @@ async function doSetup() {
 
 // ---------- 登录 ----------
 async function doLogin() {
-  const key = document.getElementById('login-key').value.trim();
-  if (!key) {
-    alert('请输入密钥');
+  const username = document.getElementById('login-username').value.trim();
+  const password = document.getElementById('login-password').value;
+  if (!username || !password) {
+    alert('请输入用户名和密码');
     return;
   }
   try {
     const resp = await fetch('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key }),
+      body: JSON.stringify({ username, password }),
     });
     const data = await resp.json();
     if (resp.ok) {
@@ -153,7 +158,7 @@ async function doLogin() {
     } else {
       const errBox = document.getElementById('login-error');
       errBox.style.display = 'block';
-      errBox.textContent = '登录失败：' + (data.error || 'invalid key');
+      errBox.textContent = '登录失败：' + (data.error || '用户名或密码错误');
     }
   } catch (e) {
     alert('登录失败：' + e.message);

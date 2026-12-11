@@ -12,18 +12,26 @@
     <!-- 初始化页（空库时显示） -->
     <div id="setup-view" class="view" style="display:none;">
       <div class="setup-card">
-        <h1>🚀 初始化 Team Space</h1>
-        <p class="muted">首次使用，需要创建老板账号（Aiolia）。</p>
+        <h1>🚀 初始化 LinkBase</h1>
+        <p class="muted">首次使用，创建管理员账号。</p>
         <div class="form-group">
-          <label>Setup Code（一次性初始化码）</label>
+          <label>初始化码（一次性）</label>
           <input type="text" id="setup-code" placeholder="setup_xxxxx">
           <button class="btn-secondary" onclick="generateSetupCode()">生成初始化码</button>
         </div>
         <div class="form-group">
-          <label>老板显示名</label>
-          <input type="text" id="setup-name" placeholder="Aiolia" value="Aiolia">
+          <label>管理员用户名</label>
+          <input type="text" id="setup-name" placeholder="admin" value="admin">
         </div>
-        <button class="btn-primary" onclick="doSetup()">初始化并创建老板账号</button>
+        <div class="form-group">
+          <label>管理员密码（至少 6 位）</label>
+          <input type="password" id="setup-password" placeholder="设置密码">
+        </div>
+        <div class="form-group">
+          <label>确认密码</label>
+          <input type="password" id="setup-password2" placeholder="再输一次密码">
+        </div>
+        <button class="btn-primary" onclick="doSetup()">初始化并登录</button>
         <div id="setup-result" class="result-box" style="display:none;"></div>
       </div>
     </div>
@@ -31,14 +39,19 @@
     <!-- 登录页 -->
     <div id="login-view" class="view" style="display:none;">
       <div class="login-card">
-        <h1>🔐 Team Space</h1>
-        <p class="muted">输入你的密钥登录。密钥形如 tk_xxxxx。</p>
+        <h1>🔐 LinkBase</h1>
+        <p class="muted">管理员登录</p>
         <div class="form-group">
-          <label>密钥</label>
-          <input type="password" id="login-key" placeholder="tk_..." onkeydown="if(event.key==='Enter')doLogin()">
+          <label>用户名</label>
+          <input type="text" id="login-username" placeholder="用户名" onkeydown="if(event.key==='Enter')doLogin()">
+        </div>
+        <div class="form-group">
+          <label>密码</label>
+          <input type="password" id="login-password" placeholder="密码" onkeydown="if(event.key==='Enter')doLogin()">
         </div>
         <button class="btn-primary" onclick="doLogin()">登录</button>
         <div id="login-error" class="error-box" style="display:none;"></div>
+        <p class="muted" style="margin-top:15px;font-size:12px;">Agent 请使用邀请码/密钥通过 API 接入</p>
       </div>
     </div>
 
