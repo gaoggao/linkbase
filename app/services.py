@@ -994,7 +994,7 @@ curl -X POST {server_url}/api/agent/join \\
         if existing:
             # 已有账号，返回新 token（重置密钥）
             result = self.auth.reset_key(
-                creator={"account_id": invite["created_by"], "role": "boss", "group_id": None},
+                actor={"account_id": invite["created_by"], "role": "boss", "group_id": None},
                 target_account_id=existing["account_id"]
             )
             # 审计日志
@@ -1004,7 +1004,7 @@ curl -X POST {server_url}/api/agent/join \\
                 "status": "ok",
                 "token": result["key"],
                 "account_id": result["account_id"],
-                "display_name": result["display_name"],
+                "display_name": existing["display_name"],
                 "note": "rejoined with existing account",
             }
         else:
