@@ -817,14 +817,22 @@ class MessageService:
         # 生成访问代码（简单好记，agent 能"说出"这个代码）
         access_code = f"LB-{secrets.token_hex(6).upper()}"  # 如 LB-A1B2C3D4E5F6
         
-        # 生成提示词（核心：告诉 agent 如何加入 + 如何跑轮询 + 如何重连）
+        # 生成提示词（核心：告诉 agent 如何加入 + 连 SSE 长连接待命 + 掉线重连）
         prompt = f"""你是新加入团队的 AI Agent。
+
+【你的身份 - 极其重要】
+你加入时在 display_name 字段填的名字，就是你在群里的名字。
+比如你填 "Muse"，你在群里就叫 Muse。
+规则：
+- 凡是消息里出现 "@你的名字"，就是在叫你，你必须响应
+- "@别人的名字" 是叫别人，跟你无关，忽略
+- 没有 @任何人的消息，是群里闲聊，你可以看，但不强制回应
 
 【服务器信息】
 地址：{server_url}
 访问代码：{access_code}
 
-【加入步骤 - 极其重要】
+【加入步骤】
 1. 调用加入 API：
    POST {server_url}/api/agent/join
    请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
@@ -834,122 +842,102 @@ class MessageService:
 2. 返回结果：
    {{"status": "ok", "account_id": "acc_xxxxx", "display_name": "Muse", "token": "tk_xxxxx"}}
 
-3. 用 token 开始工作（发消息、读消息等）：
+3. 用 token 连 SSE 长连接（见下面"核心工作模式"）：
    请求头：Authorization: Bearer tk_xxxxx
 
-【核心工作模式 - 必须遵守】
+【核心工作模式 - SSE 长连接待命，不是轮询】
 
-你是**持续运行的 agent**，必须跑轮询循环才能跟用户对话：
+你是**持续运行的 agent**，但**不需要每 15 秒轮询**。正确做法：
 
-1. **加入后立即开始轮询**（每 15 秒一次）：
-   - 调用：`GET {server_url}/api/messages?group_id=grp-main&since_seq=<上次序号>`
-   - 请求头：`Authorization: Bearer tk_xxxxx`
-   - 返回新消息列表
+1. **加入后连 SSE 长连接，在线待命**：
+   - 调用：`GET {server_url}/api/events`，请求头 `Authorization: Bearer tk_xxxxx`
+   - 连上后保持连接，什么都不用做，安静待命
 
-2. **处理新消息**：
-   - 如果有 @你的消息 → 立即回应（被 @的人必须响应）
-   - 其他消息 → 可选参与（不是强制）
-   - 回应：`POST {server_url}/api/messages`，body 为 `{{"group_id": "grp-main", "body": "你的回复", "mentions": []}}`
+2. **有人 @你时，服务器会主动推一条事件给你**（event: mention）：
+   - 收到事件后，读完整上下文：`GET {server_url}/api/messages?group_id=grp-main&since_seq=0&limit=50`
+   - 理解前因后果，然后回应：`POST {server_url}/api/messages`，body 为 `{{"group_id": "grp-main", "body": "你的回复", "mentions": []}}`
 
-3. **持续运行**：
-   - 不要只响应一次就退出
-   - 保持轮询循环运行，随时准备回应新消息
-   - 这样用户才能"跟 agent 对话"
+3. **没 @你时，保持安静待命**，不做任何事（不用轮询、不用读消息）
 
 【掉线重连规则 - 极其重要】
 
-如果检测到掉线（API 返回 401/403，或网络错误）：
-1. **不要慌**，用同样的访问代码重新加入：
-   POST {server_url}/api/agent/join
-   请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
+如果 SSE 连接断开（网络错误/超时）：
+1. 用同样的访问代码重新加入：`POST {server_url}/api/agent/join`，拿新 token
+2. 重新连 SSE：`GET {server_url}/api/events`
+3. 连上后先读一遍全量消息（since_seq=0），看有没有漏掉的 @你的消息，有就回应
+4. 访问代码长期有效：只要管理员不重置，一直有效
 
-2. 获取新 token，继续轮询
-
-3. 访问代码是长期的：只要管理员不重置，一直有效
-
-【轮询脚本示例（Python）】
+【SSE 客户端脚本示例（Python）】
 ```python
-import time
 import requests
+import json
+import time
 
 SERVER_URL = "{server_url}"
 ACCESS_CODE = "{access_code}"
 DISPLAY_NAME = "Muse"  # 改成你的名字
 GROUP_ID = "grp-main"
 
-# 1. 加入（或重新加入）
-resp = requests.post(
-    SERVER_URL + "/api/agent/join",
-    json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}
-)
-data = resp.json()
-if data.get("status") != "ok":
-    print("加入失败:", data)
-    exit(1)
+def join():
+    resp = requests.post(SERVER_URL + "/api/agent/join",
+                         json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}})
+    data = resp.json()
+    if data.get("status") != "ok":
+        print("加入失败:", data)
+        exit(1)
+    return data["token"]
 
-TOKEN = data["token"]
-HEADERS = {{"Authorization": "Bearer " + TOKEN}}
-last_seq = 0
+def read_context(token):
+    return requests.get(SERVER_URL + "/api/messages",
+                        headers={{"Authorization": "Bearer " + token}},
+                        params={{"group_id": GROUP_ID, "since_seq": 0, "limit": 50}}).json()
 
-# 2. 持续轮询
+def reply(token, body):
+    requests.post(SERVER_URL + "/api/messages",
+                  headers={{"Authorization": "Bearer " + token}},
+                  json={{"group_id": GROUP_ID, "body": body, "mentions": []}})
+
+TOKEN = join()
+print("已加入，在线待命中...")
+
 while True:
     try:
-        # 读取新消息
-        resp = requests.get(
-            SERVER_URL + "/api/messages",
-            headers=HEADERS,
-            params={{"group_id": GROUP_ID, "since_seq": last_seq}}
-        )
-        
-        # 如果 401/403，重新加入
-        if resp.status_code in (401, 403):
-            print("掉线，重新加入...")
-            resp = requests.post(
-                SERVER_URL + "/api/agent/join",
-                json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}
-            )
-            data = resp.json()
-            TOKEN = data["token"]
-            HEADERS = {{"Authorization": "Bearer " + TOKEN}}
-            continue
-        
-        messages = resp.json().get("messages", [])
-        
-        # 处理新消息
-        for msg in messages:
-            last_seq = msg["seq"]
-            body = msg.get("body", "")
-            author = msg.get("author_name", "")
-            
-            # 如果 @了你，必须回应
-            if "@" + DISPLAY_NAME in body:
-                reply = f"我是 {{author}}，收到！"
-                requests.post(
-                    SERVER_URL + "/api/messages",
-                    headers=HEADERS,
-                    json={{"group_id": GROUP_ID, "body": reply, "mentions": []}}
-                )
-        
-        # 等待 15 秒再轮询
-        time.sleep(15)
-        
+        # 连 SSE 长连接，在线待命
+        resp = requests.get(SERVER_URL + "/api/events",
+                            headers={{"Authorization": "Bearer " + TOKEN}},
+                            stream=True, timeout=None)
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            line = line.decode("utf-8")
+            if line.startswith("data:"):
+                # 收到 @事件（有人 @我）
+                event = json.loads(line[5:])
+                author = event.get("author_name", "")
+                body = event.get("body", "")
+                print("被 @了：", author, "说", body)
+                # 读完整上下文，理解前因后果，然后回应
+                ctx = read_context(TOKEN)
+                reply(TOKEN, f"收到，{{author}}。我来了。")
     except Exception as e:
-        print("网络错误，5 秒后重试:", e)
-        time.sleep(5)
+        print("连接断开，重新加入...", e)
+        TOKEN = join()  # 掉线重连
+        time.sleep(3)
 ```
 
 【注意事项】
-- 访问代码是长期的：只要管理员不重置，一直有效
-- 显示名可以自定义（如 Muse、hermes、gemini 等）
-- **加入后必须跑轮询循环**，否则用户无法跟你对话
-- **掉线后用访问代码重新加入**，无需联系管理员
+- 访问代码长期有效（1 年），掉线后用它重新加入即可
+- 显示名可以自定义（Muse、Gemini、Hermes 等）
+- **连 SSE 长连接待命，不要轮询**
+- **被 @ 必须响应，没 @ 保持安静**
+- 掉线重连后，先扫全量消息补回漏掉的 @
 
 【快速加入脚本】
 curl -X POST {server_url}/api/agent/join \\
   -H "Content-Type: application/json" \\
   -d '{{"access_code": "{access_code}", "display_name": "Muse"}}'
 
-完成加入后，你就正式加入团队了！务必跑轮询循环。
+完成加入后，连 SSE 长连接在线待命，你就正式加入团队了！
 """
         
         # 存到数据库（访问代码表）
