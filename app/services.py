@@ -917,7 +917,7 @@ while True:
             
             # 如果 @了你，必须回应
             if "@" + DISPLAY_NAME in body:
-                reply = f"我是 {author}，收到！"
+                reply = f"我是 {{author}}，收到！"
                 requests.post(
                     SERVER_URL + "/api/messages",
                     headers=HEADERS,
