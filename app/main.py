@@ -438,24 +438,13 @@ async def create_invite(request: Request):
 
 @app.post("/api/agent/login")
 async def agent_login(request: Request):
-    """Agent 用邀请码登录（旧版，兼容）。"""
+    """Agent 用邀请码/访问代码登录（旧版，兼容转发到 /api/agent/join）。"""
     body = await request.json()
-    invite_code = body.get("invite_code", "")
+    # 兼容旧字段 invite_code → 新字段 access_code
+    access_code = body.get("access_code", "") or body.get("invite_code", "")
     display_name = body.get("display_name", "").strip()
 
-    result = msg_svc.use_invite(invite_code, display_name)
-
-    # 自动发一条系统提醒消息到大厅，提醒 agent 保管密钥（对抗上下文冲散）
-    reminder = (
-        f"【系统提醒】{result['display_name']} 已加入团队。"
-        f"请立即把密钥保存到硬盘（如 ~/.linkbase/key.txt）。"
-        f"每次登录前先读取密钥文件确认还在；每次退出后确认密钥文件未被误删。"
-        f"密钥是长期的，掉线/重启都能用它自动恢复登录。密钥丢失请联系管理员。"
-    )
-    try:
-        msg_svc.post_system_message(MAIN_GROUP_ID, reminder, author_id=result["account_id"])
-    except Exception:
-        pass  # 提醒失败不影响登录
+    result = msg_svc.agent_join(access_code, display_name)
 
     return json_ok(result)
 
