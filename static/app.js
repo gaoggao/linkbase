@@ -459,9 +459,10 @@ function copyInvitePrompt() {
 }
 
 // ---------- 消息 ----------
-async function loadMessages() {
+async function loadMessages(forceScroll = false) {
   if (!currentGroup) return;
   try {
+    const wasEmpty = messageCache.length === 0;
     const params = new URLSearchParams({
       group_id: currentGroup.group_id,
       since_seq: lastReadSeq,
@@ -482,7 +483,8 @@ async function loadMessages() {
     messageCache.sort((a, b) => a.seq - b.seq);
     
     // 用缓存渲染（保留历史消息，状态不消失）
-    renderMessages(messageCache);
+    // 首次加载（缓存之前空）或强制滚动时，滚到底部
+    renderMessages(messageCache, forceScroll || wasEmpty);
     
     if (data.max_seq > lastReadSeq) {
       lastReadSeq = data.max_seq;
@@ -492,7 +494,7 @@ async function loadMessages() {
   }
 }
 
-function renderMessages(messages) {
+function renderMessages(messages, forceScroll = false) {
   const list = document.getElementById('message-list');
   if (messages.length === 0) {
     list.innerHTML = '<p class="muted" style="text-align:center;padding:40px;">暂无消息</p>';
@@ -567,9 +569,9 @@ function renderMessages(messages) {
     `;
     list.appendChild(card);
   });
-  // 滚动到底部：仅当用户本来就在底部附近时（否则不打扰用户向上看历史）
+  // 滚动到底部：强制（首次加载/发消息）或用户本来就在底部附近
   const isNearBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 80;
-  if (isNearBottom) {
+  if (forceScroll || isNearBottom) {
     list.scrollTop = list.scrollHeight;
   }
 }
@@ -644,7 +646,7 @@ async function sendMsg() {
     // 发消息后恢复 @ 黏性前缀（粘住当前对话对象）
     input.value = stickyMentions.map(n => '@' + n).join(' ') + (stickyMentions.length ? ' ' : '');
     fileInput.value = '';
-    loadMessages();
+    loadMessages(true);
   } catch (e) {
     alert('发送失败：' + e.message);
   }
