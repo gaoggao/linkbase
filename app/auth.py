@@ -367,6 +367,36 @@ class AuthService:
             "note": "old key revoked, key shown once",
         }
 
+    def kick_account(self, actor: dict, target_account_id: str) -> dict:
+        """
+        踢下线：失效目标账号的密钥（旧 token 立即 401）。
+        agent 被踢后，需用访问代码重新 join（agent_join 会 reset_key 发新 token）。
+        不返回新密钥——agent 用访问代码重新加入，不需要这个密钥。
+        """
+        self.require_role(actor, "manage_accounts")
+        target = self.db.cache.get_by_id(target_account_id)
+        if not target:
+            raise AuthError(404, "account not found")
+        if target["role"] == "boss":
+            raise AuthError(403, "cannot kick boss")
+        # 失效旧密钥：换成随机新密钥（agent 不知道新密钥，只能用访问代码重新 join）
+        plain_key = self.generate_key()
+        key_hash = self.hash_key(plain_key)
+        self.db.write(
+            "UPDATE accounts SET key_hash = ?, session_version = session_version + 1 WHERE account_id = ?",
+            (key_hash, target_account_id),
+        )
+        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
+        self.cache_remove_and_put(target, updated, b"")
+        self.db.audit(actor["account_id"], "kick_account", "account", target_account_id,
+                     {"target_display_name": target["display_name"]})
+        return {
+            "account_id": target_account_id,
+            "display_name": target["display_name"],
+            "kicked": True,
+            "note": "agent offline, rejoin with access code",
+        }
+
     def cache_remove_and_put(self, old_row: dict, new_row: dict, salt: bytes) -> None:
         self.db.cache.remove_name(old_row["display_name"])
         self.db.cache.put(new_row, salt)

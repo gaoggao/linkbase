@@ -566,6 +566,13 @@ async def reset_key(request: Request, account_id: str):
     return result
 
 
+@app.post("/api/accounts/{account_id}/kick")
+async def kick_account(request: Request, account_id: str):
+    actor = get_actor(request)
+    result = auth.kick_account(actor, account_id)
+    return json_ok(result)
+
+
 @app.patch("/api/accounts/{account_id}/state")
 async def set_state(request: Request, account_id: str):
     actor = get_actor(request)

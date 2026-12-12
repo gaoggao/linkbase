@@ -853,6 +853,17 @@ async function loadAdminAccounts(content) {
         btnState.addEventListener('click', () => changeAccountState(acc.account_id, acc.display_name, acc.state));
         tdOps.appendChild(btnState);
 
+        // 踢下线：非 boss 账号才有
+        if (acc.role !== 'boss') {
+          const btnKick = document.createElement('button');
+          btnKick.className = 'btn-small';
+          btnKick.style.marginLeft = '6px';
+          btnKick.style.background = '#e74c3c';
+          btnKick.textContent = '踢下线';
+          btnKick.addEventListener('click', () => kickAccount(acc.account_id, acc.display_name));
+          tdOps.appendChild(btnKick);
+        }
+
         tr.appendChild(tdOps);
         table.appendChild(tr);
       });
@@ -1060,6 +1071,17 @@ async function changeAccountState(accountId, displayName, currentState) {
 
   } catch (e) {
     alert('更改失败：' + e.message);
+  }
+}
+
+async function kickAccount(accountId, displayName) {
+  if (!confirm('确定把 ' + displayName + ' 踢下线？\n\n踢下线后它的密钥立即失效，需要重新用访问代码加入。')) return;
+  try {
+    await api('/api/accounts/' + accountId + '/kick', { method: 'POST' });
+    alert(displayName + ' 已踢下线。\n\n它需要重新用访问代码加入（或你重新给它引导语）。');
+    loadAdminAccounts(document.getElementById('admin-content'));
+  } catch (e) {
+    alert('踢下线失败：' + e.message);
   }
 }
 
