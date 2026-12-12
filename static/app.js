@@ -604,6 +604,15 @@ function openImage(url) {
   document.body.appendChild(modal);
 }
 
+function getStickyMentionIds() {
+  // 把 @ 黏性的名字列表转成 account_id 列表（图片消息继承 @ 用）
+  const members = currentGroup && currentGroup.members ? currentGroup.members : [];
+  return stickyMentions
+    .map(name => members.find(m => m.display_name === name))
+    .filter(Boolean)
+    .map(m => m.account_id);
+}
+
 async function sendMsg() {
   const input = document.getElementById('msg-input');
   const body = input.value.trim();
@@ -635,13 +644,14 @@ async function sendMsg() {
       });
       const fileData = await resp.json();
       // 发一条文件消息，body 存下载 URL，聊天里直接显示图片
+      // mentions 继承 @ 黏性（@Muse 发图，图片消息也 @Muse）
       await api('/api/messages', {
         method: 'POST',
         body: JSON.stringify({
           group_id: currentGroup.group_id,
           kind: 'file',
           body: fileData.download_url,
-          mentions: [],
+          mentions: getStickyMentionIds(),
         }),
       });
     }
