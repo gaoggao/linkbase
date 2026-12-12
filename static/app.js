@@ -500,23 +500,20 @@ function renderMessages(messages, forceScroll = false) {
     list.innerHTML = '<p class="muted" style="text-align:center;padding:40px;">暂无消息</p>';
     return;
   }
+  // 清空前记录用户是否在底部（清空 innerHTML 会重置 scrollTop 为 0）
+  const wasNearBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 80;
   list.innerHTML = '';
   
   let lastTime = null;
-  let lastAuthor = null;
   
   messages.forEach((m, idx) => {
     const card = document.createElement('div');
     card.className = 'message-card' + (m.is_deleted ? ' deleted' : '');
     
-    // 微信风格：时间分组（间隔 > 5 分钟才显示时间）
+    // 时间分组（间隔 > 5 分钟才显示时间）
     const msgTime = new Date(m.created_at).getTime();
     const showTime = !lastTime || (msgTime - lastTime > 5 * 60 * 1000);
     lastTime = msgTime;
-    
-    // 微信风格：同一作者连续消息不重复显示头像/名字
-    const showAuthor = m.author_name !== lastAuthor;
-    lastAuthor = m.author_name;
     
     const statusClass = 'status-' + m.status;
     const statusLabel = m.status_label || m.status;
@@ -534,22 +531,16 @@ function renderMessages(messages, forceScroll = false) {
     
     card.innerHTML = `
       ${showTime ? `<div class="time-divider"><span class="time-text">${formatTime(m.created_at)}</span></div>` : ''}
-      <div class="message-content ${showAuthor ? '' : 'compact'}">
-        ${showAuthor ? `
-          <div class="message-avatar">${getAvatar(m.author_name)}</div>
-          <div class="message-main">
-            <div class="message-header">
-              <span class="message-author">${escapeHtml(m.author_name)}
-                <span class="message-status ${statusClass}">${escapeHtml(statusLabel)}</span>
-              </span>
-            </div>
-            <div class="message-body">${bodyHtml}${imagePreview}${fileHtml}</div>
+      <div class="message-content">
+        <div class="message-avatar">${getAvatar(m.author_name)}</div>
+        <div class="message-main">
+          <div class="message-header">
+            <span class="message-author">${escapeHtml(m.author_name)}
+              <span class="message-status ${statusClass}">${escapeHtml(statusLabel)}</span>
+            </span>
           </div>
-        ` : `
-          <div class="message-main compact">
-            <div class="message-body">${bodyHtml}${imagePreview}${fileHtml}</div>
-          </div>
-        `}
+          <div class="message-body">${bodyHtml}${imagePreview}${fileHtml}</div>
+        </div>
       </div>
       <div class="message-actions">
         ${!m.is_deleted ? `<button onclick="editMsg('${m.msg_id}')">编辑</button>` : ''}
@@ -560,9 +551,8 @@ function renderMessages(messages, forceScroll = false) {
     `;
     list.appendChild(card);
   });
-  // 滚动到底部：强制（首次加载/发消息）或用户本来就在底部附近
-  const isNearBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 80;
-  if (forceScroll || isNearBottom) {
+  // 滚动到底部：强制（首次加载/发消息）或用户之前在底部（新消息来了跟着滚）
+  if (forceScroll || wasNearBottom) {
     list.scrollTop = list.scrollHeight;
   }
 }
