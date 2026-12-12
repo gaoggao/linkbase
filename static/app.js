@@ -16,6 +16,12 @@ let mentionState = {
   candidates: []
 };
 
+// @ 黏性：当前 @ 的成员名字列表（发消息后保留，直到换对象）
+let stickyMentions = [];
+let lastMentionClickTime = 0;  // 上次点击成员的时间，用于 5 秒窗口判断
+const MENTION_WINDOW_MS = 5000;
+let listenersInitialized = false;  // 防止 showMain 重复绑定事件导致重复发送
+
 // ---------- 工具函数 ----------
 async function api(path, options = {}) {
   const resp = await fetch(path, {
@@ -78,11 +84,12 @@ function showMain() {
   document.getElementById('btn-add-agent').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   document.getElementById('btn-admin').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   
-  // 初始化 @ 自动完成
-  initMentionAutocomplete();
-  
-  // 微信风格：Enter 发送，Shift+Enter 换行
-  initEnterToSend();
+  // 初始化 @ 自动完成 + Enter 发送（只初始化一次，防止重复绑定导致重复发送）
+  if (!listenersInitialized) {
+    initMentionAutocomplete();
+    initEnterToSend();
+    listenersInitialized = true;
+  }
   
   // 显示对话流程引导（首次登录显示）
   if (!localStorage.getItem('linkbase-hint-shown')) {
@@ -281,6 +288,8 @@ function renderMembers() {
   panel.style.display = 'block';
   list.innerHTML = '';
   
+  const isBoss = currentUser && currentUser.role === 'boss';
+  
   members.forEach(m => {
     // 不@自己
     const isMe = currentUser && m.account_id === currentUser.account_id;
@@ -309,28 +318,57 @@ function renderMembers() {
       ${lastActiveHtml}
     `;
     
-    // 点击成员 → 在输入框插入 @名字（QQ/微信规则：光标处插入，不替换已有内容）
+    // 点击成员 → @ 黏性（5 秒累加/替换）
     if (!isMe && m.state !== 'frozen') {
       item.style.cursor = 'pointer';
       item.title = '点击 @' + m.display_name;
-      item.addEventListener('click', () => {
-        const input = document.getElementById('msg-input');
-        if (!input) return;
-        const mention = '@' + m.display_name + ' ';
-        // 如果输入框已有内容且不以空格结尾，加个空格
-        const val = input.value;
-        const needSpace = val.length > 0 && !val.endsWith(' ') ? ' ' : '';
-        input.value = val + needSpace + mention;
-        input.focus();
-        // 光标移到末尾
-        input.setSelectionRange(input.value.length, input.value.length);
-        // 隐藏 @ 下拉（如果有）
-        hideMentionDropdown();
+      item.addEventListener('click', () => clickMember(m.display_name));
+    }
+    
+    // 踢下线按钮（boss 可见，非自己，非 boss 账号）
+    if (isBoss && !isMe && m.role !== 'boss') {
+      const btnKick = document.createElement('button');
+      btnKick.className = 'member-kick';
+      btnKick.textContent = '踢';
+      btnKick.title = '踢下线 ' + m.display_name;
+      btnKick.addEventListener('click', (e) => {
+        e.stopPropagation();
+        kickAccount(m.account_id, m.display_name);
       });
+      item.appendChild(btnKick);
     }
     
     list.appendChild(item);
   });
+}
+
+function clickMember(displayName) {
+  // @ 黏性：5 秒内连续点击累加，超过 5 秒替换
+  const input = document.getElementById('msg-input');
+  if (!input) return;
+  
+  const now = Date.now();
+  const withinWindow = (now - lastMentionClickTime) < MENTION_WINDOW_MS;
+  lastMentionClickTime = now;
+  
+  if (withinWindow) {
+    // 累加：追加 @名字（不重复）
+    if (!stickyMentions.includes(displayName)) {
+      stickyMentions.push(displayName);
+    }
+    const mention = '@' + displayName;
+    if (!input.value.includes(mention)) {
+      input.value = (input.value.trim() ? input.value.trimEnd() + ' ' : '') + mention + ' ';
+    }
+  } else {
+    // 替换：清空，只留这个
+    stickyMentions = [displayName];
+    input.value = '@' + displayName + ' ';
+  }
+  
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  hideMentionDropdown();
 }
 
 function showCreateGroup() {
@@ -603,7 +641,8 @@ async function sendMsg() {
         body: formData,
       });
     }
-    input.value = '';
+    // 发消息后恢复 @ 黏性前缀（粘住当前对话对象）
+    input.value = stickyMentions.map(n => '@' + n).join(' ') + (stickyMentions.length ? ' ' : '');
     fileInput.value = '';
     loadMessages();
   } catch (e) {
