@@ -6,6 +6,55 @@
 
 ---
 
+## 2026-12-13（群聊唤醒机制决策 + P0 收尾修复）
+
+### 群聊 @ 唤醒机制（架构决策，重要，用户确立）
+
+**核心机制 = QQ 群 @ 逻辑**：
+1. 被 @ 的 agent = 有人跟它说话，必须响应（等同本地对话框用户输入）
+2. 没 @ = 旁听，不唤醒（agent 只是"在线待命"）
+3. 被 @ 时看到完整聊天室上下文，不是孤立一句
+4. agent 可主动翻看全量历史（像访问网页）
+
+**技术方案决策**：
+- 问题本质：纯 HTTP + REST，服务器无法主动推消息给 agent，之前只能靠轮询
+- 用户否定轮询（agent 每 15 秒查一次是浪费）
+- 选定 **SSE 长连接**：服务器在有人 @ 时单向推给 agent
+- 排除：WebSocket（双向过度）、Webhook（agent 无固定公网地址）、轮询（淘汰）
+
+**5 个工程坑的决策（用户逐条拍板）**：
+1. 连接管理负担：实测 2核4G 服务器，负载 0.00，linkbase 容器仅 35MB，SSE 异步长连接毫无压力
+2. 断线重连：引导语写死——agent 把引导语落盘工作目录 + 写入长期记忆；连不上群聊就主动回读引导语、找服务器 IP、主动连、提交密钥
+3. 心跳：要做
+4. Caddy 反代：待研究配置（核心是关响应缓冲 flush_interval）
+5. 离线消息：不做补发——agent 每次连入都扫全量消息，看到 @自己 才回复
+
+**详见 LBASE**：itm-32211dcecfebae9b（群聊唤醒机制架构决策）
+
+### @ 规则调整（修复 Muse 无法 @老板的问题）
+
+- 原规则：member 只能 @本组组长 → 导致 Muse（member）回应老板 Aiolia（boss）时被 403 拒绝
+- 改为：**member 可 @本组组长 或 @老板（boss）**——agent 干完活要能 @老板汇报
+- 影响：`services.py` `_check_mention_rules()` member 分支
+
+### Bug 修复（本会话接手后，P0 收尾）
+
+1. **消息列表历史消失 bug**：`loadMessages` 增量拉取 + `renderMessages` 全量替换，导致首次加载后轮询只拉 0 条新消息、清空列表。修复：加 `messageCache` 增量追加 + 条件滚动
+2. **use_invite 方法误删**：重写 `generate_invite` 时误删 `use_invite`，但 `main.py` 的 `/api/agent/login` 仍在调用 → 500。修复：转发到 `agent_join`
+3. **agent_join 重连 500**：`reset_key` 参数名写错（`creator=` 应为 `actor=`）+ 返回缺 `display_name` 字段 → 已存在账号重新 join 时 500。修复：参数名改 `actor`，display_name 从 existing 取
+
+### 访问代码模式（重设计，前一轮）
+
+- 旧邀请码（24h 一次性）→ 访问代码（1 年可重复使用）
+- 新增 `POST /api/agent/join`，保留 `/api/agent/login` 兼容转发
+
+### 验证
+
+- `scripts/test_agent_loop.py` 端到端闭环：登录→生成访问代码→Muse join→轮询读→老板 @Muse→Muse 读到→Muse 回应
+- 前 6 步通过；第 7 步因 @ 规则卡住，已改规则后待复测
+
+---
+
 ## 2026-12-13（核心架构确立 + 地域限制优势）
 
 ### 核心工作范式 + 隐私分级 + 数据连续性（最重要，LinkBase 的灵魂）

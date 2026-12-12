@@ -4,7 +4,7 @@
 核心规则（与用户确认）：
 - 消息只追加，编辑/软删/状态变更都写 message_revisions 事件，旧内容永久保留
 - 硬删只有 boss，硬删后留墓碑（内容清空，id/时间/操作人保留）
-- @ 规则：boss 可 @所有人；lead 只能 @本组一个人；member 只能 @本组组长
+- @ 规则：boss 可 @所有人；lead 只能 @本组一个人；member 只能 @本组组长或老板
 - 交付说明强制：状态置 done 必须填 delivery_note，否则 400
 - 未读：每账号维护 last_read_seq 水位，增量拉取
 - 文件：单文件 50MB，全站 5G，≥90% 提示，≥100% 自动清最早文件（不清消息）
@@ -269,12 +269,14 @@ class MessageService:
             if target["role"] == "boss":
                 raise AuthError(403, "lead cannot @ boss")
         else:  # member
-            # member 只能 @ 本组组长
+            # member 可以 @ 本组组长，也可以 @ 老板（boss）——agent 干完活要向老板汇报
+            if target["role"] == "boss":
+                return  # 允许 @老板
             lead = self.db.read_one(
                 "SELECT account_id FROM accounts WHERE group_id = ? AND role = 'lead' AND is_deleted = 0",
                 (actor["group_id"],))
             if not lead or lead["account_id"] != target_id:
-                raise AuthError(403, "member can only @ own group lead")
+                raise AuthError(403, "member can only @ own group lead or boss")
 
     def get_message(self, msg_id: str) -> dict | None:
         return self.db.read_one("SELECT * FROM messages WHERE msg_id = ?", (msg_id,))

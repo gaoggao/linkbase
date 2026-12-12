@@ -39,6 +39,7 @@ def api(method, path, data=None, headers=None, opener=None):
         return e.code, json.loads(e.read().decode())
 
 def check(name, cond, detail=""):
+    cond = bool(cond)
     mark = "✅" if cond else "❌"
     print(f"{mark} {name}" + (f" — {detail}" if detail else ""))
     return cond
