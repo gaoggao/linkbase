@@ -7,6 +7,14 @@ let groups = [];
 let lastReadSeq = 0;
 let pollTimer = null;
 
+// @ 自动完成状态
+let mentionState = {
+  active: false,
+  query: '',
+  selectedIndex: 0,
+  candidates: []
+};
+
 // ---------- 工具函数 ----------
 async function api(path, options = {}) {
   const resp = await fetch(path, {
@@ -68,6 +76,19 @@ function showMain() {
   document.getElementById('btn-create-group').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   document.getElementById('btn-add-agent').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   document.getElementById('btn-admin').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
+  
+  // 初始化 @ 自动完成
+  initMentionAutocomplete();
+  
+  // 微信风格：Enter 发送，Shift+Enter 换行
+  initEnterToSend();
+  
+  // 显示对话流程引导（首次登录显示）
+  if (!localStorage.getItem('linkbase-hint-shown')) {
+    document.getElementById('agent-hint').style.display = 'flex';
+    localStorage.setItem('linkbase-hint-shown', '1');
+  }
+  
   loadGroups();
   loadUnread();
   startPolling();
@@ -257,19 +278,53 @@ function renderMembers() {
   list.innerHTML = '';
   
   members.forEach(m => {
+    // 不@自己
+    const isMe = currentUser && m.account_id === currentUser.account_id;
+    
     const item = document.createElement('div');
-    item.className = 'member-item';
+    item.className = 'member-item' + (isMe ? ' me' : '');
+    item.dataset.accountId = m.account_id;
+    item.dataset.displayName = m.display_name;
     if (m.state === 'frozen') item.classList.add('frozen');
     if (m.state === 'readonly') item.classList.add('readonly');
     
     const stateIcon = m.state === 'frozen' ? '🔒' : m.state === 'readonly' ? '🔇' : '🟢';
     const roleLabel = m.role === 'boss' ? '老板' : m.role === 'lead' ? '组长' : '组员';
     
+    // 计算最后活跃时间
+    let lastActiveHtml = '';
+    if (m.last_seen_at) {
+      const isActive = Date.now() - new Date(m.last_seen_at).getTime() < 300000;
+      lastActiveHtml = `<span class="member-last-active ${isActive ? 'online' : ''}">${isActive ? '在线' : formatTime(m.last_seen_at)}</span>`;
+    }
+    
     item.innerHTML = `
       <span class="member-state">${stateIcon}</span>
-      <span class="member-name">${escapeHtml(m.display_name)}</span>
+      <span class="member-name">${escapeHtml(m.display_name)}${isMe ? ' (我)' : ''}</span>
       <span class="member-role">${roleLabel}</span>
+      ${lastActiveHtml}
     `;
+    
+    // 点击成员 → 在输入框插入 @名字（QQ/微信规则：光标处插入，不替换已有内容）
+    if (!isMe && m.state !== 'frozen') {
+      item.style.cursor = 'pointer';
+      item.title = '点击 @' + m.display_name;
+      item.addEventListener('click', () => {
+        const input = document.getElementById('msg-input');
+        if (!input) return;
+        const mention = '@' + m.display_name + ' ';
+        // 如果输入框已有内容且不以空格结尾，加个空格
+        const val = input.value;
+        const needSpace = val.length > 0 && !val.endsWith(' ') ? ' ' : '';
+        input.value = val + needSpace + mention;
+        input.focus();
+        // 光标移到末尾
+        input.setSelectionRange(input.value.length, input.value.length);
+        // 隐藏 @ 下拉（如果有）
+        hideMentionDropdown();
+      });
+    }
+    
     list.appendChild(item);
   });
 }
@@ -405,25 +460,65 @@ function renderMessages(messages) {
     return;
   }
   list.innerHTML = '';
-  messages.forEach(m => {
+  
+  let lastTime = null;
+  let lastAuthor = null;
+  
+  messages.forEach((m, idx) => {
     const card = document.createElement('div');
     card.className = 'message-card' + (m.is_deleted ? ' deleted' : '');
+    
+    // 微信风格：时间分组（间隔 > 5 分钟才显示时间）
+    const msgTime = new Date(m.created_at).getTime();
+    const showTime = !lastTime || (msgTime - lastTime > 5 * 60 * 1000);
+    lastTime = msgTime;
+    
+    // 微信风格：同一作者连续消息不重复显示头像/名字
+    const showAuthor = m.author_name !== lastAuthor;
+    lastAuthor = m.author_name;
+    
     const statusClass = 'status-' + m.status;
     const statusLabel = m.status_label || m.status;
     let bodyHtml = m.is_deleted ? '<em>[已删除]</em>' : highlightMentions(m.body);
-    // 文件附件
+    
+    // 文件附件（QQ 风格：显示文件图标 + 大小）
     let fileHtml = '';
     if (m.kind === 'file' && m.body) {
-      fileHtml = `<div class="file-attachment">📎 <a href="${m.body}" target="_blank">${escapeHtml(m.body.split('/').pop())}</a></div>`;
+      const fileName = m.body.split('/').pop();
+      const fileExt = fileName.split('.').pop().toLowerCase();
+      const fileIcon = getFileIcon(fileExt);
+      fileHtml = `<div class="file-attachment">${fileIcon} <a href="${m.body}" target="_blank">${escapeHtml(fileName)}</a></div>`;
     }
+    
+    // 图片预览（微信风格：小图直接显示）
+    let imagePreview = '';
+    if (m.kind === 'file' && m.body) {
+      const fileName = m.body.split('/').pop();
+      const fileExt = fileName.split('.').pop().toLowerCase();
+      if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(fileExt)) {
+        imagePreview = `<div class="image-preview"><img src="${m.body}" alt="${escapeHtml(fileName)}" loading="lazy" onclick="openImage('${m.body}')"></div>`;
+      }
+    }
+    
     card.innerHTML = `
-      <div class="message-header">
-        <span class="message-author">${escapeHtml(m.author_name)}
-          <span class="message-status ${statusClass}">${escapeHtml(statusLabel)}</span>
-        </span>
-        <span class="message-time">${formatTime(m.created_at)}</span>
+      ${showTime ? `<div class="time-divider"><span class="time-text">${formatTime(m.created_at)}</span></div>` : ''}
+      <div class="message-content ${showAuthor ? '' : 'compact'}">
+        ${showAuthor ? `
+          <div class="message-avatar">${getAvatar(m.author_name)}</div>
+          <div class="message-main">
+            <div class="message-header">
+              <span class="message-author">${escapeHtml(m.author_name)}
+                <span class="message-status ${statusClass}">${escapeHtml(statusLabel)}</span>
+              </span>
+            </div>
+            <div class="message-body">${bodyHtml}${imagePreview}${fileHtml}</div>
+          </div>
+        ` : `
+          <div class="message-main compact">
+            <div class="message-body">${bodyHtml}${imagePreview}${fileHtml}</div>
+          </div>
+        `}
       </div>
-      <div class="message-body">${bodyHtml}${fileHtml}</div>
       <div class="message-actions">
         ${!m.is_deleted ? `<button onclick="editMsg('${m.msg_id}')">编辑</button>` : ''}
         ${!m.is_deleted ? `<button onclick="deleteMsg('${m.msg_id}')">删除</button>` : ''}
@@ -435,6 +530,43 @@ function renderMessages(messages) {
   });
   // 滚动到底部
   list.scrollTop = list.scrollHeight;
+}
+
+// 文件图标（QQ 风格）
+function getFileIcon(ext) {
+  const iconMap = {
+    'jpg': '🖼️', 'jpeg': '🖼️', 'png': '🖼️', 'gif': '🖼️', 'webp': '🖼️', 'bmp': '🖼️', 'svg': '🖼️',
+    'pdf': '📄', 'doc': '📝', 'docx': '📝', 'xls': '📊', 'xlsx': '📊', 'ppt': '📽️', 'pptx': '📽️',
+    'txt': '📃', 'md': '📃', 'csv': '📊', 'json': '🔧', 'xml': '🔧',
+    'zip': '🗜️', 'rar': '🗜️', '7z': '🗜️', 'tar': '🗜️', 'gz': '🗜️',
+    'mp3': '🎵', 'wav': '🎵', 'ogg': '🎵',
+    'py': '🐍', 'ts': '📘', 'html': '🌐', 'css': '🎨', 'sql': '🗄️',
+    'yml': '⚙️', 'yaml': '⚙️', 'toml': '⚙️', 'ini': '⚙️', 'cfg': '⚙️', 'log': '📜',
+  };
+  return iconMap[ext] || '📎';
+}
+
+// 头像（名字首字母）
+function getAvatar(name) {
+  if (!name) return '?';
+  return name.charAt(0).toUpperCase();
+}
+
+// 打开图片（微信风格：点击放大）
+function openImage(url) {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.style.display = 'flex';
+  modal.innerHTML = `
+    <div style="max-width:90vw;max-height:90vh;position:relative;">
+      <img src="${url}" style="max-width:100%;max-height:85vh;border-radius:8px;">
+      <button class="btn-close" onclick="this.closest('.modal').remove()" style="position:absolute;top:-40px;right:0;color:#fff;font-size:24px;">×</button>
+    </div>
+  `;
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) modal.remove();
+  });
+  document.body.appendChild(modal);
 }
 
 async function sendMsg() {
@@ -969,6 +1101,158 @@ async function doExport() {
   } catch (e) {
     alert('导出失败：' + e.message);
   }
+}
+
+// ---------- 微信风格：Enter 发送，Shift+Enter 换行 ----------
+function initEnterToSend() {
+  const input = document.getElementById('msg-input');
+  if (!input) return;
+  
+  input.addEventListener('keydown', (e) => {
+    // Enter 发送（除非 Shift 按住）
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMsg();
+    }
+  });
+}
+
+// ---------- @ 自动完成 ----------
+function initMentionAutocomplete() {
+  const input = document.getElementById('msg-input');
+  const dropdown = document.getElementById('mention-dropdown');
+  if (!input || !dropdown) return;
+  
+  // 监听输入
+  input.addEventListener('input', (e) => {
+    const value = input.value;
+    const cursorPos = input.selectionStart;
+    
+    // 找最近的 @ 符号
+    const textBeforeCursor = value.slice(0, cursorPos);
+    const atMatch = textBeforeCursor.match(/@([A-Za-z0-9_\u4e00-\u9fa5\-]*)$/);
+    
+    if (atMatch) {
+      mentionState.active = true;
+      mentionState.query = atMatch[1].toLowerCase();
+      mentionState.selectedIndex = 0;
+      updateMentionDropdown();
+    } else {
+      hideMentionDropdown();
+    }
+  });
+  
+  // 监听键盘
+  input.addEventListener('keydown', (e) => {
+    if (!mentionState.active) return;
+    
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      mentionState.selectedIndex = Math.min(mentionState.selectedIndex + 1, mentionState.candidates.length - 1);
+      updateMentionDropdown();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      mentionState.selectedIndex = Math.max(mentionState.selectedIndex - 1, 0);
+      updateMentionDropdown();
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      // 如果下拉打开，Enter 选择而非发送
+      if (mentionState.candidates.length > 0) {
+        e.preventDefault();
+        selectMention(mentionState.selectedIndex);
+      }
+    } else if (e.key === 'Escape') {
+      hideMentionDropdown();
+    } else if (e.key === 'Tab') {
+      if (mentionState.candidates.length > 0) {
+        e.preventDefault();
+        selectMention(mentionState.selectedIndex);
+      }
+    }
+  });
+  
+  // 点击其他地方关闭
+  document.addEventListener('click', (e) => {
+    if (!dropdown.contains(e.target) && e.target !== input) {
+      hideMentionDropdown();
+    }
+  });
+}
+
+function updateMentionDropdown() {
+  const dropdown = document.getElementById('mention-dropdown');
+  const input = document.getElementById('msg-input');
+  if (!dropdown || !input) return;
+  
+  // 获取当前分组成员
+  const members = currentGroup && currentGroup.members ? currentGroup.members : [];
+  
+  // 过滤候选（按 query 匹配）
+  mentionState.candidates = members.filter(m => 
+    m.display_name.toLowerCase().includes(mentionState.query)
+  );
+  
+  if (mentionState.candidates.length === 0) {
+    hideMentionDropdown();
+    return;
+  }
+  
+  // 渲染下拉
+  dropdown.innerHTML = '';
+  mentionState.candidates.forEach((m, idx) => {
+    const item = document.createElement('div');
+    item.className = 'mention-item' + (idx === mentionState.selectedIndex ? ' selected' : '');
+    
+    const roleLabel = m.role === 'boss' ? '老板' : m.role === 'lead' ? '组长' : '组员';
+    const stateIcon = m.state === 'frozen' ? '🔒' : m.state === 'readonly' ? '🔇' : '🟢';
+    
+    item.innerHTML = `
+      <span class="mention-status">${stateIcon}</span>
+      <span class="mention-name">${escapeHtml(m.display_name)}</span>
+      <span class="mention-role">${roleLabel}</span>
+    `;
+    
+    item.addEventListener('click', () => selectMention(idx));
+    dropdown.appendChild(item);
+  });
+  
+  // 定位下拉（在输入框上方）
+  const rect = input.getBoundingClientRect();
+  dropdown.style.left = rect.left + 'px';
+  dropdown.style.bottom = (window.innerHeight - rect.top + 5) + 'px';
+  dropdown.style.display = 'block';
+}
+
+function hideMentionDropdown() {
+  const dropdown = document.getElementById('mention-dropdown');
+  if (dropdown) dropdown.style.display = 'none';
+  mentionState.active = false;
+  mentionState.query = '';
+  mentionState.selectedIndex = 0;
+}
+
+function selectMention(idx) {
+  const input = document.getElementById('msg-input');
+  if (!input || idx < 0 || idx >= mentionState.candidates.length) return;
+  
+  const member = mentionState.candidates[idx];
+  const value = input.value;
+  const cursorPos = input.selectionStart;
+  
+  // 找到 @ 符号位置
+  const textBeforeCursor = value.slice(0, cursorPos);
+  const atPos = textBeforeCursor.lastIndexOf('@');
+  if (atPos === -1) return;
+  
+  // 替换 @query 为 @名字
+  const newValue = value.slice(0, atPos) + '@' + member.display_name + ' ' + value.slice(cursorPos);
+  input.value = newValue;
+  
+  // 设置光标位置
+  const newCursorPos = atPos + member.display_name.length + 2;
+  input.setSelectionRange(newCursorPos, newCursorPos);
+  input.focus();
+  
+  hideMentionDropdown();
 }
 
 // ---------- 启动 ----------

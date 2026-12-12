@@ -62,7 +62,10 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 .members-panel { border-top: 1px solid #e0e0e0; padding: 12px; max-height: 200px; overflow-y: auto; }
 .members-header { font-size: 12px; color: #666; font-weight: 600; margin-bottom: 8px; text-transform: uppercase; }
 .members-list { display: flex; flex-direction: column; gap: 6px; }
-.member-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 8px; border-radius: 4px; background: #f9f9f9; }
+.member-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 8px; border-radius: 4px; background: #f9f9f9; transition: background 0.15s; }
+.member-item:hover { background: #e8e8e8; }
+.member-item.me { background: #e3f2fd; }
+.member-item.me .member-name { color: #1976d2; }
 .member-item .member-name { flex: 1; }
 .member-item .member-role { font-size: 11px; color: #999; background: #eee; padding: 2px 6px; border-radius: 3px; }
 .member-item .member-state { font-size: 11px; }
@@ -79,7 +82,40 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 /* 消息卡片 */
 .message-card { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
 .message-card.deleted { opacity: 0.6; background: #f5f5f5; }
-.message-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
+
+/* 时间分隔线（微信风格） */
+.time-divider { text-align: center; margin: 16px 0; }
+.time-divider .time-text { 
+  background: #e0e0e0; 
+  color: #666; 
+  padding: 4px 12px; 
+  border-radius: 12px; 
+  font-size: 12px; 
+}
+
+/* 消息内容布局 */
+.message-content { display: flex; gap: 12px; }
+.message-content.compact { padding-left: 44px; }
+
+/* 头像（微信风格：首字母圆形） */
+.message-avatar { 
+  width: 36px; 
+  height: 36px; 
+  border-radius: 50%; 
+  background: #4a90e2; 
+  color: #fff; 
+  display: flex; 
+  align-items: center; 
+  justify-content: center; 
+  font-weight: 600; 
+  font-size: 16px; 
+  flex-shrink: 0; 
+}
+
+.message-main { flex: 1; min-width: 0; }
+.message-main.compact { padding-top: 4px; }
+
+.message-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 13px; }
 .message-author { font-weight: 600; color: #333; }
 .message-time { color: #999; font-size: 12px; }
 .message-body { line-height: 1.6; color: #333; word-break: break-word; }
@@ -96,9 +132,22 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 .message-actions button { background: none; border: none; color: #999; cursor: pointer; font-size: 12px; padding: 4px 8px; }
 .message-actions button:hover { color: #333; background: #f5f5f5; border-radius: 3px; }
 .message-revisions { margin-top: 8px; padding: 8px; background: #f9f9f9; border-radius: 4px; font-size: 12px; color: #666; }
-.file-attachment { display: inline-block; margin-top: 8px; padding: 8px 12px; background: #f5f5f5; border-radius: 4px; font-size: 13px; }
+
+/* 文件附件（QQ 风格：图标 + 文件名） */
+.file-attachment { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 12px; background: #f5f5f5; border-radius: 4px; font-size: 13px; }
 .file-attachment a { color: #4a90e2; text-decoration: none; }
 .file-attachment a:hover { text-decoration: underline; }
+
+/* 图片预览（微信风格：小图直接显示） */
+.image-preview { margin-top: 8px; }
+.image-preview img { 
+  max-width: 200px; 
+  max-height: 200px; 
+  border-radius: 4px; 
+  cursor: pointer; 
+  transition: transform 0.2s;
+}
+.image-preview img:hover { transform: scale(1.05); }
 
 /* 输入区 */
 .composer { background: #fff; border-top: 1px solid #e0e0e0; padding: 16px 20px; }
@@ -131,3 +180,61 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
   .topbar { padding: 10px 12px; }
   .message-list { padding: 12px; }
 }
+
+/* 对话流程引导提示 */
+.agent-hint { 
+  background: #e3f2fd; 
+  border-bottom: 1px solid #90caf9; 
+  padding: 12px 20px; 
+  font-size: 13px; 
+  color: #1565c0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.agent-hint .hint-icon { font-size: 16px; }
+.agent-hint .hint-text { flex: 1; }
+.agent-hint .hint-close { 
+  background: none; 
+  border: none; 
+  font-size: 18px; 
+  cursor: pointer; 
+  color: #1976d2;
+  padding: 0 4px;
+}
+.agent-hint .hint-close:hover { color: #0d47a1; }
+
+/* @ 自动完成下拉 */
+.mention-dropdown {
+  position: absolute;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 500;
+  min-width: 150px;
+}
+.mention-item {
+  padding: 10px 14px;
+  cursor: pointer;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid #f0f0f0;
+}
+.mention-item:last-child { border-bottom: none; }
+.mention-item:hover, .mention-item.selected { background: #e3f2fd; color: #1976d2; }
+.mention-item .mention-name { font-weight: 500; }
+.mention-item .mention-role { font-size: 11px; color: #999; background: #f5f5f5; padding: 2px 6px; border-radius: 3px; }
+.mention-item .mention-status { font-size: 12px; }
+
+/* 成员最后活跃时间 */
+.member-item .member-last-active {
+  font-size: 11px;
+  color: #999;
+  margin-left: auto;
+}
+.member-item .member-last-active.online { color: #4caf50; }

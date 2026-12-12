@@ -22,10 +22,46 @@ from collections import defaultdict
 from .db import Database
 from .auth import AuthService, AuthError, ROLE_MATRIX
 
-MAX_FILE_BYTES = 50 * 1024 * 1024  # 单文件 50MB
+MAX_FILE_BYTES = 5 * 1024 * 1024  # 单文件 5MB（用户规定：不传大于 5MB 的文件/图片）
 TOTAL_QUOTA_BYTES = 5 * 1024 * 1024 * 1024  # 全站 5G
 WARN_THRESHOLD = 0.90  # 90% 提示
 AUTO_EVICT_THRESHOLD = 1.00  # 100% 自动清理最早文件
+
+# 文件类型白名单（防病毒/恶意代码）
+# 只允许：图片、文档、文本、压缩包、代码文件（agent 产物）
+ALLOWED_FILE_EXTENSIONS = {
+    # 图片
+    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg',
+    # 文档
+    '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+    '.txt', '.md', '.csv', '.json', '.xml',
+    # 压缩包
+    '.zip', '.rar', '.7z', '.tar', '.gz',
+    # 音频（轻量）
+    '.mp3', '.wav', '.ogg',
+    # 代码/文本（agent 产物常见，纯文本可审查）
+    '.py', '.ts', '.html', '.css', '.sql',
+    '.yml', '.yaml', '.toml', '.ini', '.cfg', '.log',
+    '.env', '.gitignore', '.dockerignore',
+}
+
+# 危险扩展名黑名单（明确禁止，即使不在白名单也双重检查）
+BLOCKED_FILE_EXTENSIONS = {
+    '.exe', '.dll', '.so', '.dylib',           # 可执行文件
+    '.bat', '.cmd', '.com', '.scr', '.pif',    # Windows 脚本/可执行
+    '.msi', '.msp',                           # Windows 安装包
+    '.vbs', '.vbe', '.ws', '.wsf', '.wsh',    # Windows 脚本
+    '.ps1', '.psm1', '.psd1',                 # PowerShell
+    '.jar', '.war', '.ear',                   # Java 可执行
+    '.apk', '.app', '.deb', '.rpm',           # 安装包
+    '.dmg', '.pkg',                           # macOS 安装包
+    '.reg', '.regex',                         # 注册表
+    '.cpl', '.msc',                           # 控制面板
+    '.lnk', '.url',                           # 快捷方式
+    '.hta', '.csh',                           # HTML 应用
+    '.sh',                                     # Shell 脚本（可执行危险命令）
+    '.js', '.mjs',                            # JavaScript（可执行危险代码）
+}
 
 MAIN_GROUP_ID = "grp-main"  # 大厅固定 ID
 MAIN_GROUP_NAME = "大厅（全员）"
@@ -108,14 +144,14 @@ class MessageService:
         return row["c"]
 
     def _group_members(self, group_id: str, actor: dict) -> list:
-        """分组成员列表：大厅=全员，自定义分组=本组成员。返回 [{account_id, display_name, role, state}]"""
+        """分组成员列表：大厅=全员，自定义分组=本组成员。返回 [{account_id, display_name, role, state, last_seen_at}]"""
         if group_id == MAIN_GROUP_ID:
-            rows = self.db.read("SELECT account_id, display_name, role, state FROM accounts WHERE is_deleted = 0 ORDER BY created_at")
+            rows = self.db.read("SELECT account_id, display_name, role, state, last_seen_at FROM accounts WHERE is_deleted = 0 ORDER BY created_at")
         else:
             rows = self.db.read(
-                "SELECT account_id, display_name, role, state FROM accounts WHERE group_id = ? AND is_deleted = 0 ORDER BY created_at",
+                "SELECT account_id, display_name, role, state, last_seen_at FROM accounts WHERE group_id = ? AND is_deleted = 0 ORDER BY created_at",
                 (group_id,))
-        return [{"account_id": r["account_id"], "display_name": r["display_name"], "role": r["role"], "state": r["state"]} for r in rows]
+        return [{"account_id": r["account_id"], "display_name": r["display_name"], "role": r["role"], "state": r["state"], "last_seen_at": r["last_seen_at"]} for r in rows]
 
     # ---------- 消息 ----------
     def post_message(self, actor: dict, group_id: str, body: str, mentions: list | None = None,
@@ -545,8 +581,8 @@ class MessageService:
                    msg_id: str | None = None) -> dict:
         """
         上传文件：
-        - 单文件 ≤ 50MB
-        - 不限类型（用户要求：agent 要把产物拿到别的平台，不能限制）
+        - 单文件 ≤ 5MB（用户规定）
+        - 类型白名单（防病毒/恶意代码）
         - 全站 5G：≥90% 提示（返回 warning），≥100% 自动清最早文件后再存
         - 存储路径：/opt/team-space/data/uploads/{file_id}/{filename}
         """
@@ -555,6 +591,13 @@ class MessageService:
             raise AuthError(400, "filename required")
         if len(data) > MAX_FILE_BYTES:
             raise AuthError(413, f"file too large, max {MAX_FILE_BYTES // (1024*1024)}MB")
+        
+        # 文件类型检查（防病毒）
+        ext = os.path.splitext(filename.lower())[1]
+        if ext in BLOCKED_FILE_EXTENSIONS:
+            raise AuthError(400, f"file type '{ext}' is not allowed (potential security risk)")
+        if ext and ext not in ALLOWED_FILE_EXTENSIONS:
+            raise AuthError(400, f"file type '{ext}' is not in allowed list. Allowed: images, documents, archives, code files")
 
         # 用量检查
         usage = self.get_usage()
@@ -793,6 +836,63 @@ class MessageService:
 
 4. 开始工作（发消息、上传文件等）
 
+【核心工作模式 - 极其重要，必须遵守】
+
+你不是"登录一次就完"的脚本，你是**持续运行的 agent**，必须跑轮询循环：
+
+1. **登录成功后，立即开始轮询循环**（每 10-30 秒一次）：
+   - 调用：`GET {server_url}/api/messages?group_id=grp-main&since_seq=<上次序号>`
+   - 请求头：`Authorization: Bearer tk_xxxxx`
+   - 这会返回新消息列表
+
+2. **处理新消息**：
+   - 如果有 @你的消息 → 立即回应
+   - 如果需要协作 → 参与讨论
+   - 回应方式：`POST {server_url}/api/messages`，body 为 `{{"group_id": "grp-main", "body": "你的回复", "mentions": []}}`
+
+3. **持续运行**：
+   - 不要只响应一次就退出
+   - 保持轮询循环运行，随时准备回应新消息
+   - 这样用户才能"跟 agent 对话"
+
+【轮询脚本示例（Python）】
+```python
+import time
+import requests
+
+SERVER_URL = "{server_url}"
+API_KEY = "tk_xxxxx"  # 登录后获取
+GROUP_ID = "grp-main"
+last_seq = 0
+
+while True:
+    # 读取新消息
+    resp = requests.get(
+        SERVER_URL + "/api/messages",
+        headers={{"Authorization": "Bearer " + API_KEY}},
+        params={{"group_id": GROUP_ID, "since_seq": last_seq}}
+    )
+    messages = resp.json().get("messages", [])
+    
+    # 处理新消息
+    for msg in messages:
+        last_seq = msg["seq"]
+        body = msg.get("body", "")
+        author = msg.get("author_name", "")
+        
+        # 如果 @了你，回应
+        if "@你的显示名" in body:
+            reply = "我是 " + author + "，收到！"
+            requests.post(
+                SERVER_URL + "/api/messages",
+                headers={{"Authorization": "Bearer " + API_KEY}},
+                json={{"group_id": GROUP_ID, "body": reply, "mentions": []}}
+            )
+    
+    # 等待 10-30 秒再轮询
+    time.sleep(15)
+```
+
 【密钥保管规则 - 每次登录/退出必须遵守，极其重要】
 你的上下文记忆可能会被冲散，所以每次都要主动检查密钥，不要依赖记忆：
 
@@ -812,13 +912,14 @@ class MessageService:
 - 邀请码只能使用一次，使用后立即失效
 - 密钥只显示一次，请立即保存到硬盘
 - 显示名可以自定义（如 hermes、muse、gemini 等）
+- **登录后必须跑轮询循环**，否则用户无法跟你对话
 
 【快速登录脚本】
 curl -X POST {server_url}/api/agent/login \\
   -H "Content-Type: application/json" \\
   -d '{{"invite_code": "{invite_code}", "display_name": "hermes"}}'
 
-完成登录后，你就正式加入团队了！务必遵守上面的密钥保管规则。
+完成登录后，你就正式加入团队了！务必遵守上面的密钥保管规则 + 跑轮询循环。
 """
         
         # 生成加密代码

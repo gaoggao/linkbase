@@ -170,6 +170,11 @@ class AuthService:
         )
         self.db.audit(account["account_id"], "login", "account", account["account_id"],
                      {"method": "password", "ip": ip}, ip)
+        
+        # 更新 last_seen_at
+        self.db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?",
+                     (self.db.now(), account["account_id"]))
+        
         return {"session_id": session_id, "account": self._public_account(account)}
 
     def validate_key(self, plain_key: str) -> dict:
@@ -191,6 +196,11 @@ class AuthService:
             raise AuthError(401, "account frozen")
         if account["is_deleted"]:
             raise AuthError(401, "account deleted")
+        
+        # 更新 last_seen_at（agent API 调用也算活跃）
+        self.db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?",
+                     (self.db.now(), account["account_id"]))
+        
         return self._public_account(account)
 
     def login_with_key(self, plain_key: str, ip: str = "", user_agent: str = "") -> dict:
@@ -233,6 +243,11 @@ class AuthService:
         )
         self.db.audit(account["account_id"], "login", "account", account["account_id"],
                      {"ip": ip}, ip)
+        
+        # 更新 last_seen_at
+        self.db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?",
+                     (self.db.now(), account["account_id"]))
+        
         return {
             "session_id": session_id,
             "account": self._public_account(account),
