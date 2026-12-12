@@ -6,6 +6,7 @@ let currentGroup = null;
 let groups = [];
 let lastReadSeq = 0;
 let pollTimer = null;
+let messageCache = [];  // 当前分组的消息缓存（增量追加，不替换）
 
 // @ 自动完成状态
 let mentionState = {
@@ -246,6 +247,9 @@ function renderGroupList() {
 
 async function selectGroup(groupId) {
   currentGroup = groups.find(g => g.group_id === groupId);
+  // 切组：清空消息缓存，重置序号
+  messageCache = [];
+  lastReadSeq = 0;
   renderGroupList();
   // 显示分组纪律
   const rulesEl = document.getElementById('group-rules');
@@ -423,10 +427,25 @@ async function loadMessages() {
     const params = new URLSearchParams({
       group_id: currentGroup.group_id,
       since_seq: lastReadSeq,
-      limit: 100,
+      limit: 200,
     });
     const data = await api('/api/messages?' + params);
-    renderMessages(data.messages);
+    
+    // 增量追加到缓存（不替换），按 seq 去重
+    const newMsgs = data.messages || [];
+    const existingSeq = new Set(messageCache.map(m => m.seq));
+    for (const m of newMsgs) {
+      if (!existingSeq.has(m.seq)) {
+        messageCache.push(m);
+        existingSeq.add(m.seq);
+      }
+    }
+    // 按 seq 升序排序（保证时间顺序正确）
+    messageCache.sort((a, b) => a.seq - b.seq);
+    
+    // 用缓存渲染（保留历史消息，状态不消失）
+    renderMessages(messageCache);
+    
     if (data.max_seq > lastReadSeq) {
       lastReadSeq = data.max_seq;
     }
@@ -510,8 +529,11 @@ function renderMessages(messages) {
     `;
     list.appendChild(card);
   });
-  // 滚动到底部
-  list.scrollTop = list.scrollHeight;
+  // 滚动到底部：仅当用户本来就在底部附近时（否则不打扰用户向上看历史）
+  const isNearBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 80;
+  if (isNearBottom) {
+    list.scrollTop = list.scrollHeight;
+  }
 }
 
 // 文件图标（QQ 风格）
