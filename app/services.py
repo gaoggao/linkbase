@@ -174,8 +174,8 @@ class MessageService:
         if kind not in ("text", "file", "system"):
             raise AuthError(400, "invalid kind")
 
-        # 解析 mentions（如果调用方没传，从正文自动解析）
-        if mentions is None:
+        # 解析 mentions（如果调用方没传或传空，从正文自动解析 @名字）
+        if not mentions:
             mentions = self._parse_mentions(body)
         # @ 规则校验
         self._check_mention_rules(actor, mentions, body)
