@@ -41,10 +41,11 @@ import io
 import json
 import os
 import time
+import asyncio
 from datetime import datetime
 
 from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException, Response
-from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
+from fastapi.responses import JSONResponse, HTMLResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -68,6 +69,35 @@ db = Database()
 auth = AuthService(db)
 msg_svc = MessageService(db, auth)
 cleanup_svc = FileCleanupService(db)
+
+
+class SSEConnectionManager:
+    """SSE 连接管理：agent_id -> asyncio.Queue。
+    有人 @ 某个 agent 时，把事件 push 进它的队列，由 SSE 生成器推给 agent。"""
+    def __init__(self):
+        self._connections: dict[str, asyncio.Queue] = {}
+
+    async def connect(self, agent_id: str) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue()
+        self._connections[agent_id] = q
+        return q
+
+    def disconnect(self, agent_id: str):
+        self._connections.pop(agent_id, None)
+
+    def push(self, agent_id: str, event: dict):
+        q = self._connections.get(agent_id)
+        if q:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    def all_online(self) -> list:
+        return list(self._connections.keys())
+
+
+sse_manager = SSEConnectionManager()
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 
@@ -294,7 +324,51 @@ async def post_message(request: Request):
         body.get("reply_to"),
         body.get("kind", "text"),
     )
+    # SSE 推送：给被 @ 的在线 agent 推事件（@all 推给所有在线，除发消息者自己）
+    mentioned = result.get("mentions", [])
+    if "@all" in mentioned:
+        for online_id in sse_manager.all_online():
+            if online_id != actor["account_id"]:
+                sse_manager.push(online_id, result)
+    else:
+        for mentioned_id in mentioned:
+            if mentioned_id != actor["account_id"]:
+                sse_manager.push(mentioned_id, result)
     return json_ok(result, 201)
+
+
+@app.get("/api/events")
+async def sse_events(request: Request):
+    """SSE 长连接：agent 连上后在线待命，有人 @ 它时服务器主动推事件。"""
+    actor = get_actor(request)
+    agent_id = actor["account_id"]
+    display_name = actor.get("display_name", "")
+
+    queue = await sse_manager.connect(agent_id)
+
+    async def event_generator():
+        try:
+            # 连接确认
+            yield f"event: connected\ndata: {json.dumps({'account_id': agent_id, 'display_name': display_name}, ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield f"event: mention\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    # 心跳注释，防连接空闲被中间设备掐断
+                    yield ": heartbeat\n\n"
+        finally:
+            sse_manager.disconnect(agent_id)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.patch("/api/messages/{msg_id}")
