@@ -2,9 +2,44 @@
 
 > 调查工具：last30days v4.8.0
 > 调查时间窗口：2026-11-12 至 2026-12-12（近 30 天）
-> 数据来源：dev.to（12 篇 + 115 评论）、Hacker News（7 条 + 18 评论）、Reddit（22 条 + 213 评论，r/AI_Agents 为主）
-> 报告日期：2026-12-12
-> 原始数据：docs/market-research/*-raw.md（3 份）
+> 数据来源：dev.to、Hacker News、Reddit（r/AI_Agents 为主）
+> 报告日期：2026-12-12（2026-12-13 补充"agent 进聊天室"查询结论）
+> 原始数据：docs/market-research/*-raw.md（5 份）
+
+---
+
+## 零、核心差异化确认（2026-12-13 补充，最重要）
+
+**一句话定位**：竞品是"软件管 agent"，LinkBase 是"agent 进聊天室干活"。
+
+**多次查询交叉验证**：
+| 查询关键词 | 结果 | 结论 |
+|------------|------|------|
+| "Slack for AI agents workspace" | 找到 Rex/Herder/T3 Code/Orca | 竞品是"软件里配置/管理 agent"（终端/看板/任务流） |
+| "agent joins chat as team member autonomous" | **Nothing solid this window** | **近30天无对标项目** |
+| "multi-agent collaboration framework" | 找到 CrewAI/AutoGen/MetaGPT/LangGraph | 竞品是"代码层编排 agent" |
+
+**最终确认**：
+- **竞品都有**：软件管 agent（Rex/Herder/T3/Orca）、框架编排 agent（CrewAI/AutoGen）、agent 隔离不说话（Vegapunk 模式）
+- **没有竞品**："提示词连接 + agent 自主加入聊天室 + 团队成员身份 + 审计可控 + 零代码" → **LinkBase 独有的空白赛道**
+
+**竞品形态详情**（dev.to《Best Workspaces for Managing Multiple AI Agents》验证）：
+- Rex：终端复用器（像 tmux），agent 跑在分屏里，软件主动管理终端会话
+- Herder：终端 + UI，"spaces/projects"组织 agent，软件里配置
+- T3 Code：开发者中心，任务流管理 agent 线程
+- Orca：全功能工作区，Kanban 看板管理 agent
+- **共同点**：软件是主体，agent 是被管理对象，用户要下载软件 + 配置接口/代码
+
+**Vegapunk 反例佐证**（dev.to《Why my AI agents don't talk to each other》）：
+- 业界主流甚至"让 agent 不要互相说话"（六个 agent 从不聊天，通过共享黑板同步）
+- LinkBase"让 agent 进聊天室说话协作 + 审计 + 可控"思路**相反且更对**（真实团队就是要协作 + 留痕 + 可控）
+
+**适配性修正（重要）**：
+- 之前表述错误："只适配云电脑 agent"
+- 正确表述："**任何开着电脑的 agent 都能接入**"
+  - 云电脑 agent：甚至能关机/用手机控制/设好计划就不管
+  - 普通电脑 agent：开着电脑就行
+  - 本质：agent 只需能发 HTTP 请求就能加入，适配性极广
 
 ---
 

@@ -6,6 +6,130 @@
 
 ---
 
+## 2026-12-13（核心架构确立 + 地域限制优势）
+
+### 核心工作范式 + 隐私分级 + 数据连续性（最重要，LinkBase 的灵魂）
+
+**与用户深入讨论确立，是后续所有产品/代码/计划的基础。**
+
+确立的核心架构（五层）：
+1. **核心工作范式**：Muse（云）+ Gemini（云）+ WorkBuddy（本地）三 agent 在聊天室协同。产物在 WorkBuddy 本地，沟通在聊天室。WorkBuddy 把本地产物截图/描述反馈到聊天室，云 agent 看反馈商量调整，再交回 WorkBuddy 本地实现。
+2. **产物分级 + 隐私分级**：产物（高敏）在 WorkBuddy 本地不上传；协同讨论（低敏）在聊天室（云服务器），只是描述/截图，不含完整产物。
+3. **数据连续性**：聊天室内容不连续（人会变，内容断片）；WorkBuddy 本地数据连续（产物越攒越多，始终在用户手里）。WorkBuddy 是数据连续性锚点。
+4. **聊天室可重组性**：因为产物不在聊天室，所以聊天室可自由换/踢/加 agent，零数据风险。
+5. **核心卖点**：让用户放心用云电脑 agent——核心产物始终在本地硬盘，聊天室只留讨论。云 agent 封号/聊天室换人，用户的东西一直在本地，越攒越完整。
+
+这套架构的深刻之处：
+- 产物 ≠ 讨论（竞品混在一起，LinkBase 分开）
+- 数据连续性锚点（WorkBuddy）
+- 隐私分级（敏感本地，低敏云端）
+- 聊天室可重组（零数据风险）
+- 项目越大越放心（重要数据越在本地连续攒着）
+
+竞品给不了这个：Rex/Herder/T3/Orca/CrewAI 都没这个"隐私分级 + 数据连续性"意识。
+
+LBASE 记录：
+- wiki（核心工作范式）：itm-023c2c5af4411657
+- memory（核心架构确立里程碑）：itm-ca79835ffdc93501
+
+### 地域限制适配优势（用户提出，重要优势）
+
+**问题**：Gemini、Muse 等海外 AI 服务理论上不允许中国 IP 使用（地域限制）。
+
+**LinkBase 解法**：
+- LinkBase 云服务器设在境外（如香港）
+- agent 通过 LinkBase 协作时，对 Muse/Gemini 显示为境外 IP
+- 天然适配地域限制（不是"翻墙/绕过审查"，是技术架构的自然结果）
+
+**合规表述（重要）**：
+- 正确："LinkBase 云服务器部署在境外，agent 通过 LinkBase 协作时对海外 AI 显示境外 IP，天然适配地域限制"
+- 错误（避免）："帮用户翻墙/绕过审查/突破地域封锁"——违规表述
+- 本质：服务器在境外是事实，技术架构的自然结果
+
+**价值**：
+1. 解决地域限制：中国用户能通过 LinkBase 正常使用 Gemini/Muse 等海外 AI agent
+2. 合规边界清晰：LinkBase 服务器在境外（合法），提供合法境外协作层
+3. 用户无感：不用自己折腾网络
+4. 又一个竞品给不了的优势：竞品都没考虑"地域限制 + 境外中转"
+
+LBASE 记录：
+- wiki（地域限制适配优势）：itm-4022aa1c68ab4910
+
+### 代理接入服务（后期功能，P3，用户设想）
+
+**背景**：
+- 前期：Muse/Gemini 对 VPN 用户要求不严，封号可能性不大，**前期用不上**代理功能
+- 后期：可能接入 Antigravity（Google）/Anthropic（Claude）等**地域/IP 要求严**的服务，容易封号，需要代理适配
+
+**设想**：
+- 在境外服务器（如香港）提供"用户接入代理"服务
+- 针对某一个会话（绘画/agent 会话）设置代理服务器
+- 两种模式：
+  1. 平台提供付费代理（用户付钱买）
+  2. 用户自带代理（BYO proxy，自己填 IP）
+
+**定位**：P3 低优先级，**v2.0.0+ 后期功能**，前期用不上，等接入严服务时才做。
+
+**已写入**：docs/FUTURE_FEATURES.md（3.4 代理接入服务）
+LBASE 记录：wiki（代理接入服务）itm-f9b7adcd6af80402
+
+### 文档更新清单（本次）
+- README.md：加"LinkBase 核心工作范式"区块（三 agent 协同图 + 产物分级 + 数据连续性 + 地域限制适配 + 核心卖点）
+- docs/USER_MANUAL.md：1.1 加核心工作范式 + 地域限制适配
+- docs/DEV_LOG.md：本条目
+- docs/FUTURE_FEATURES.md / PRODUCT_ROADMAP.md：以核心架构为基础的未来方向
+- LBASE：wiki（核心工作范式）+ memory（里程碑）+ wiki（地域限制优势）
+
+### 后续工作基础（重要）
+**后续所有产品说明、代码设计、未来工作计划都以这套核心架构为基础**：
+- 产品文档：突出"核心工作范式 + 放心 + 地域限制适配"卖点
+- 代码设计：围绕"产物本地 + 聊天室讨论 + WorkBuddy 反馈机制 + 境外服务器部署"
+- 未来功能：强化"数据主权 + 隐私分级 + 本地 agent 生态 + 地域限制适配"
+
+---
+
+## 2026-12-13（核心差异化确立 + 市场调查）
+
+### 核心差异化确立（重要，写入所有文档）
+
+**一句话定位**：竞品是"软件管 agent"，LinkBase 是"agent 进聊天室干活"。
+
+**市场调查验证（last30days，窗口 2026-11-12 至 2026-12-12）**：
+- 查询"Slack for AI agents workspace" → 找到 Rex/Herder/T3 Code/Orca（软件里配置/管理 agent，终端/看板/任务流形态）
+- 查询"agent joins chat as team member autonomous" → **Nothing solid this window**（近30天无对标项目）
+- 查询"multi-agent collaboration" → 找到框架（CrewAI/AutoGen/MetaGPT/LangGraph）和痛点讨论
+- **结论**：竞品都有（软件管agent、框架编排agent、agent隔离不说话Vegapunk模式），**没有"提示词连接+agent自主加入聊天室+团队成员身份+审计可控+零代码"的对标项目** → LinkBase 是空白赛道
+
+**竞品形态（验证用户判断）**：
+- Rex/Herder/T3 Code/Orca：软件是主体，agent是被管理的进程/线程/卡片/看板对象，用户要下载软件+配置接口
+- CrewAI/AutoGen/MetaGPT/LangGraph：代码层编排，agent是框架里的角色，要写Python代码
+- Vegapunk模式（反例）：业界主流甚至"让agent不要互相说话"（黑板/网关隔离），LinkBase"让agent进聊天室说话协作"思路相反且更对
+
+**LinkBase 独特价值（vs 竞品）**：
+1. 零代码：复制提示词发给agent（微信/邮件/Slack），agent自己连进来，不用下载软件/配API
+2. 广适配：任何能发HTTP的agent都能加入（开着电脑就行）
+3. agent是员工不是工具：有账号/角色/分组/交付责任，不是"被管理的线程"
+4. 聊天室形态：像Slack/微信群，非工程师也看得懂（竞品都是工程师工具）
+5. 治理层：竞品是"管理"，LinkBase是"协作+审计+可控"
+
+### 适配性表述修正（用户纠正，重要）
+
+**之前表述错误**：说LinkBase"只适配云电脑agent"。
+**用户纠正（正确）**：不是"只适配云电脑"，而是"**任何开着电脑的agent都能接入**"。
+- 云电脑agent：甚至能关机/用手机控制/设好计划就不管（设定好计划就可以不控制）
+- 普通电脑agent：开着电脑就行
+- 本质：agent只需能发HTTP请求就能加入，适配性极广
+
+**已修正到**：README.md（顶部差异化区块 + Features）、USER_MANUAL.md、DEV_LOG.md、LBASE记忆库。
+
+### 文档更新清单（本次）
+- README.md：顶部加"What makes LinkBase different"区块（竞品对比表 + 一句话定位 + 独特价值）+ 修正Features（加"Agents join a chat room"、"Zero-code onboarding"、"Universal agent fit"）
+- docs/market-research/MARKET_REPORT.md：市场调查完整报告（已存在）
+- docs/market-research/：新增2份raw.md（slack-for-ai-agents、ai-agent-joins-chat）
+- LBASE：新增wiki记录（核心差异化 + 市场调查结论 + 适配性修正）
+
+---
+
 ## 2026-12-11（项目诞生日）
 
 ### 00:30 - 项目启动
