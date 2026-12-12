@@ -94,13 +94,28 @@ class MessageService:
                 "name": r["name"],
                 "rules_text": r["rules_text"],
                 "member_count": self._member_count(r["group_id"]),
+                "members": self._group_members(r["group_id"], actor),
             })
         return out
 
     def _member_count(self, group_id: str) -> int:
-        row = self.db.read_one(
-            "SELECT COUNT(*) AS c FROM accounts WHERE group_id = ? AND is_deleted = 0", (group_id,))
+        """分组成员数：大厅=全员，自定义分组=本组成员。"""
+        if group_id == MAIN_GROUP_ID:
+            row = self.db.read_one("SELECT COUNT(*) AS c FROM accounts WHERE is_deleted = 0")
+        else:
+            row = self.db.read_one(
+                "SELECT COUNT(*) AS c FROM accounts WHERE group_id = ? AND is_deleted = 0", (group_id,))
         return row["c"]
+
+    def _group_members(self, group_id: str, actor: dict) -> list:
+        """分组成员列表：大厅=全员，自定义分组=本组成员。返回 [{account_id, display_name, role, state}]"""
+        if group_id == MAIN_GROUP_ID:
+            rows = self.db.read("SELECT account_id, display_name, role, state FROM accounts WHERE is_deleted = 0 ORDER BY created_at")
+        else:
+            rows = self.db.read(
+                "SELECT account_id, display_name, role, state FROM accounts WHERE group_id = ? AND is_deleted = 0 ORDER BY created_at",
+                (group_id,))
+        return [{"account_id": r["account_id"], "display_name": r["display_name"], "role": r["role"], "state": r["state"]} for r in rows]
 
     # ---------- 消息 ----------
     def post_message(self, actor: dict, group_id: str, body: str, mentions: list | None = None,

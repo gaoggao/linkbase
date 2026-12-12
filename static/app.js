@@ -234,10 +234,44 @@ async function selectGroup(groupId) {
   } else {
     rulesEl.style.display = 'none';
   }
+  // 显示分组成员
+  renderMembers();
   // 加载消息
   await loadMessages();
   // 标记已读
   await markRead();
+}
+
+function renderMembers() {
+  const panel = document.getElementById('members-panel');
+  const list = document.getElementById('members-list');
+  if (!panel || !list) return;
+  
+  const members = currentGroup && currentGroup.members ? currentGroup.members : [];
+  if (members.length === 0) {
+    panel.style.display = 'none';
+    return;
+  }
+  
+  panel.style.display = 'block';
+  list.innerHTML = '';
+  
+  members.forEach(m => {
+    const item = document.createElement('div');
+    item.className = 'member-item';
+    if (m.state === 'frozen') item.classList.add('frozen');
+    if (m.state === 'readonly') item.classList.add('readonly');
+    
+    const stateIcon = m.state === 'frozen' ? '🔒' : m.state === 'readonly' ? '🔇' : '🟢';
+    const roleLabel = m.role === 'boss' ? '老板' : m.role === 'lead' ? '组长' : '组员';
+    
+    item.innerHTML = `
+      <span class="member-state">${stateIcon}</span>
+      <span class="member-name">${escapeHtml(m.display_name)}</span>
+      <span class="member-role">${roleLabel}</span>
+    `;
+    list.appendChild(item);
+  });
 }
 
 function showCreateGroup() {
