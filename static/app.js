@@ -520,25 +520,16 @@ function renderMessages(messages, forceScroll = false) {
     
     const statusClass = 'status-' + m.status;
     const statusLabel = m.status_label || m.status;
-    let bodyHtml = m.is_deleted ? '<em>[已删除]</em>' : highlightMentions(m.body);
+    // kind='file' 的消息 body 是下载 URL，不显示 URL 文本，只显示图片/附件
+    let bodyHtml = m.is_deleted ? '<em>[已删除]</em>' : (m.kind === 'file' ? '' : highlightMentions(m.body));
     
-    // 文件附件（QQ 风格：显示文件图标 + 大小）
+    // 文件消息：显示图片预览 + 附件下载链接
     let fileHtml = '';
-    if (m.kind === 'file' && m.body) {
-      const fileName = m.body.split('/').pop();
-      const fileExt = fileName.split('.').pop().toLowerCase();
-      const fileIcon = getFileIcon(fileExt);
-      fileHtml = `<div class="file-attachment">${fileIcon} <a href="${m.body}" target="_blank">${escapeHtml(fileName)}</a></div>`;
-    }
-    
-    // 图片预览（微信风格：小图直接显示）
     let imagePreview = '';
     if (m.kind === 'file' && m.body) {
-      const fileName = m.body.split('/').pop();
-      const fileExt = fileName.split('.').pop().toLowerCase();
-      if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(fileExt)) {
-        imagePreview = `<div class="image-preview"><img src="${m.body}" alt="${escapeHtml(fileName)}" loading="lazy" onclick="openImage('${m.body}')"></div>`;
-      }
+      const url = m.body;
+      imagePreview = `<div class="image-preview"><img src="${url}" loading="lazy" onclick="openImage('${url}')" onerror="this.style.display='none'"></div>`;
+      fileHtml = `<div class="file-attachment">📎 <a href="${url}" target="_blank">下载文件</a></div>`;
     }
     
     card.innerHTML = `
@@ -633,14 +624,25 @@ async function sendMsg() {
         }),
       });
     }
-    // 再传文件
+    // 再传文件：上传后发一条 kind='file' 消息（图片会显示预览，其他文件显示附件）
     for (const file of fileInput.files) {
       const formData = new FormData();
       formData.append('file', file);
-      await fetch('/api/files', {
+      const resp = await fetch('/api/files', {
         method: 'POST',
         credentials: 'include',
         body: formData,
+      });
+      const fileData = await resp.json();
+      // 发一条文件消息，body 存下载 URL，聊天里直接显示图片
+      await api('/api/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          group_id: currentGroup.group_id,
+          kind: 'file',
+          body: fileData.download_url,
+          mentions: [],
+        }),
       });
     }
     // 发消息后恢复 @ 黏性前缀（粘住当前对话对象）
