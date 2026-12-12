@@ -369,9 +369,9 @@ class AuthService:
 
     def kick_account(self, actor: dict, target_account_id: str) -> dict:
         """
-        踢下线：失效目标账号的密钥（旧 token 立即 401）。
-        agent 被踢后，需用访问代码重新 join（agent_join 会 reset_key 发新 token）。
-        不返回新密钥——agent 用访问代码重新加入，不需要这个密钥。
+        踢下线：软删除账号（is_deleted=1），从成员列表/账号列表消失。
+        agent 被踢后，用访问代码重新 join 会创建新账号（旧账号已删，缓存里没有）。
+        历史消息作者名保留：_display_name 对缓存查不到的账号从数据库查 display_name。
         """
         self.require_role(actor, "manage_accounts")
         target = self.db.cache.get_by_id(target_account_id)
@@ -379,22 +379,20 @@ class AuthService:
             raise AuthError(404, "account not found")
         if target["role"] == "boss":
             raise AuthError(403, "cannot kick boss")
-        # 失效旧密钥：换成随机新密钥（agent 不知道新密钥，只能用访问代码重新 join）
-        plain_key = self.generate_key()
-        key_hash = self.hash_key(plain_key)
+        # 软删除 + session_version+1（旧 token 立即失效）
         self.db.write(
-            "UPDATE accounts SET key_hash = ?, session_version = session_version + 1 WHERE account_id = ?",
-            (key_hash, target_account_id),
+            "UPDATE accounts SET is_deleted = 1, session_version = session_version + 1 WHERE account_id = ?",
+            (target_account_id,),
         )
-        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
-        self.cache_remove_and_put(target, updated, b"")
+        # 从缓存移除（否则成员列表/账号列表还会显示）
+        self.db.cache.remove_name(target["display_name"])
         self.db.audit(actor["account_id"], "kick_account", "account", target_account_id,
                      {"target_display_name": target["display_name"]})
         return {
             "account_id": target_account_id,
             "display_name": target["display_name"],
             "kicked": True,
-            "note": "agent offline, rejoin with access code",
+            "note": "agent removed from list, rejoin with access code",
         }
 
     def cache_remove_and_put(self, old_row: dict, new_row: dict, salt: bytes) -> None:

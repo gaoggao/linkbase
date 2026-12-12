@@ -521,7 +521,11 @@ class MessageService:
 
     def _display_name(self, account_id: str) -> str:
         acc = self.db.cache.get_by_id(account_id)
-        return acc["display_name"] if acc else "(unknown)"
+        if acc:
+            return acc["display_name"]
+        # 缓存没有（可能已软删除），从数据库查，保留历史消息作者名
+        row = self.db.read_one("SELECT display_name FROM accounts WHERE account_id = ?", (account_id,))
+        return row["display_name"] if row else "(unknown)"
 
     # ---------- 未读 ----------
     def get_unread(self, actor: dict) -> dict:
