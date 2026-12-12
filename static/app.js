@@ -76,6 +76,16 @@ function showMain() {
 // ---------- 初始化 ----------
 async function checkSetup() {
   try {
+    // 先检查是否已登录（有有效会话 cookie）——刷新后不跳登录页
+    const meResp = await fetch('/api/me', { credentials: 'include' });
+    if (meResp.ok) {
+      // 已登录，直接进主界面
+      const meData = await meResp.json();
+      currentUser = meData.account;
+      showMain();
+      return;
+    }
+    // 未登录，检查是否需要初始化
     const resp = await fetch('/api/setup/status');
     const data = await resp.json();
     if (data.needs_setup) {
@@ -84,6 +94,7 @@ async function checkSetup() {
       showLogin();
     }
   } catch (e) {
+    // 网络错误等，跳登录页
     showLogin();
   }
 }

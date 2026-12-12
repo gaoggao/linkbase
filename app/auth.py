@@ -172,6 +172,27 @@ class AuthService:
                      {"method": "password", "ip": ip}, ip)
         return {"session_id": session_id, "account": self._public_account(account)}
 
+    def validate_key(self, plain_key: str) -> dict:
+        """
+        只验证密钥，不建会话（给 agent API 调用用，避免会话洪水）。
+        返回账号信息；密钥无效或账号冻结则抛 AuthError。
+        """
+        target_hash = self.hash_key(plain_key)
+        account = None
+        for row in self.db.cache.all():
+            kh = row.get("key_hash")
+            if kh and hmac.compare_digest(kh, target_hash):
+                account = row
+                break
+        if not account:
+            raise AuthError(401, "invalid key")
+        # 校验状态（冻结/删除则拒绝）
+        if account["state"] == "frozen":
+            raise AuthError(401, "account frozen")
+        if account["is_deleted"]:
+            raise AuthError(401, "account deleted")
+        return self._public_account(account)
+
     def login_with_key(self, plain_key: str, ip: str = "", user_agent: str = "") -> dict:
         """
         密钥登录：查哈希 → 校验状态 → 发会话。

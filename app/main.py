@@ -116,16 +116,14 @@ def get_actor(request: Request) -> dict:
     ip = get_client_ip(request)
     ua = request.headers.get("user-agent", "")
 
-    # 1. Bearer 密钥
+    # 1. Bearer 密钥（agent API 调用：只验证不建会话，避免会话洪水）
     auth_header = request.headers.get("authorization", "")
     if auth_header.startswith("Bearer "):
         plain_key = auth_header[7:].strip()
         auth.limiter.check_rate(plain_key[:20])  # 限流用密钥前缀（不泄露全文）
-        result = auth.login_with_key(plain_key, ip, ua)
-        # API 调用不写 session（无状态），直接返回账号
-        return result["account"]
+        return auth.validate_key(plain_key)  # 只验证，不建会话
 
-    # 2. Session cookie
+    # 2. Session cookie（人/浏览器：用会话）
     session_id = request.cookies.get("team_session")
     if not session_id:
         raise AuthError(401, "not authenticated")
