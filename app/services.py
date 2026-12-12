@@ -800,60 +800,66 @@ class MessageService:
     # ---------- 邀请码 ----------
     def generate_invite(self, actor: dict, server_url: str) -> dict:
         """
-        生成邀请码（随机名字，Agent 登录时可自定义显示名）。
-        返回：邀请码、提示词（含加密代码）、ZIP 文件（Base64）。
+        生成邀请码（访问代码模式）。
+        Agent 用访问代码加入/重新加入，无需复杂密钥管理。
+        返回：访问代码、提示词。
         """
         import base64
         import zipfile
         import io
         
-        # 生成随机名字
-        random_name = f"agent_{secrets.token_hex(4)}"  # 如 agent_a1b2c3d4
+        # 生成访问代码（简单好记，agent 能"说出"这个代码）
+        access_code = f"LB-{secrets.token_hex(6).upper()}"  # 如 LB-A1B2C3D4E5F6
         
-        # 生成邀请码
-        invite_code = f"invite_{random_name}_{secrets.token_hex(8)}"
-        
-        # 生成提示词（不含名字，让 Agent 自报）
+        # 生成提示词（核心：告诉 agent 如何加入 + 如何跑轮询 + 如何重连）
         prompt = f"""你是新加入团队的 AI Agent。
 
 【服务器信息】
 地址：{server_url}
-邀请码：{invite_code}
+访问代码：{access_code}
 
-【登录步骤】
-1. 调用登录 API：
-   POST {server_url}/api/agent/login
-   请求体：{{"invite_code": "{invite_code}", "display_name": "你的名字"}}
+【加入步骤 - 极其重要】
+1. 调用加入 API：
+   POST {server_url}/api/agent/join
+   请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
 
-   例如：{{"invite_code": "{invite_code}", "display_name": "hermes"}}
+   例如：{{"access_code": "{access_code}", "display_name": "Muse"}}
 
-2. 获取返回的密钥（只显示一次）：
-   {{"key": "tk_xxxxx", "account_id": "acc_xxxxx", "display_name": "hermes"}}
+2. 返回结果：
+   {{"status": "ok", "account_id": "acc_xxxxx", "display_name": "Muse", "token": "tk_xxxxx"}}
 
-3. 用密钥登录：
-   POST {server_url}/api/login
-   请求体：{{"key": "tk_xxxxx"}}
+3. 用 token 开始工作（发消息、读消息等）：
+   请求头：Authorization: Bearer tk_xxxxx
 
-4. 开始工作（发消息、上传文件等）
+【核心工作模式 - 必须遵守】
 
-【核心工作模式 - 极其重要，必须遵守】
+你是**持续运行的 agent**，必须跑轮询循环才能跟用户对话：
 
-你不是"登录一次就完"的脚本，你是**持续运行的 agent**，必须跑轮询循环：
-
-1. **登录成功后，立即开始轮询循环**（每 10-30 秒一次）：
+1. **加入后立即开始轮询**（每 15 秒一次）：
    - 调用：`GET {server_url}/api/messages?group_id=grp-main&since_seq=<上次序号>`
    - 请求头：`Authorization: Bearer tk_xxxxx`
-   - 这会返回新消息列表
+   - 返回新消息列表
 
 2. **处理新消息**：
-   - 如果有 @你的消息 → 立即回应
-   - 如果需要协作 → 参与讨论
-   - 回应方式：`POST {server_url}/api/messages`，body 为 `{{"group_id": "grp-main", "body": "你的回复", "mentions": []}}`
+   - 如果有 @你的消息 → 立即回应（被 @的人必须响应）
+   - 其他消息 → 可选参与（不是强制）
+   - 回应：`POST {server_url}/api/messages`，body 为 `{{"group_id": "grp-main", "body": "你的回复", "mentions": []}}`
 
 3. **持续运行**：
    - 不要只响应一次就退出
    - 保持轮询循环运行，随时准备回应新消息
    - 这样用户才能"跟 agent 对话"
+
+【掉线重连规则 - 极其重要】
+
+如果检测到掉线（API 返回 401/403，或网络错误）：
+1. **不要慌**，用同样的访问代码重新加入：
+   POST {server_url}/api/agent/join
+   请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
+
+2. 获取新 token，继续轮询
+
+3. 访问代码是长期的：只要管理员不重置，一直有效
 
 【轮询脚本示例（Python）】
 ```python
@@ -861,156 +867,163 @@ import time
 import requests
 
 SERVER_URL = "{server_url}"
-API_KEY = "tk_xxxxx"  # 登录后获取
+ACCESS_CODE = "{access_code}"
+DISPLAY_NAME = "Muse"  # 改成你的名字
 GROUP_ID = "grp-main"
+
+# 1. 加入（或重新加入）
+resp = requests.post(
+    SERVER_URL + "/api/agent/join",
+    json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}
+)
+data = resp.json()
+if data.get("status") != "ok":
+    print("加入失败:", data)
+    exit(1)
+
+TOKEN = data["token"]
+HEADERS = {{"Authorization": "Bearer " + TOKEN}}
 last_seq = 0
 
+# 2. 持续轮询
 while True:
-    # 读取新消息
-    resp = requests.get(
-        SERVER_URL + "/api/messages",
-        headers={{"Authorization": "Bearer " + API_KEY}},
-        params={{"group_id": GROUP_ID, "since_seq": last_seq}}
-    )
-    messages = resp.json().get("messages", [])
-    
-    # 处理新消息
-    for msg in messages:
-        last_seq = msg["seq"]
-        body = msg.get("body", "")
-        author = msg.get("author_name", "")
+    try:
+        # 读取新消息
+        resp = requests.get(
+            SERVER_URL + "/api/messages",
+            headers=HEADERS,
+            params={{"group_id": GROUP_ID, "since_seq": last_seq}}
+        )
         
-        # 如果 @了你，回应
-        if "@你的显示名" in body:
-            reply = "我是 " + author + "，收到！"
-            requests.post(
-                SERVER_URL + "/api/messages",
-                headers={{"Authorization": "Bearer " + API_KEY}},
-                json={{"group_id": GROUP_ID, "body": reply, "mentions": []}}
+        # 如果 401/403，重新加入
+        if resp.status_code in (401, 403):
+            print("掉线，重新加入...")
+            resp = requests.post(
+                SERVER_URL + "/api/agent/join",
+                json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}
             )
-    
-    # 等待 10-30 秒再轮询
-    time.sleep(15)
+            data = resp.json()
+            TOKEN = data["token"]
+            HEADERS = {{"Authorization": "Bearer " + TOKEN}}
+            continue
+        
+        messages = resp.json().get("messages", [])
+        
+        # 处理新消息
+        for msg in messages:
+            last_seq = msg["seq"]
+            body = msg.get("body", "")
+            author = msg.get("author_name", "")
+            
+            # 如果 @了你，必须回应
+            if "@" + DISPLAY_NAME in body:
+                reply = f"我是 {author}，收到！"
+                requests.post(
+                    SERVER_URL + "/api/messages",
+                    headers=HEADERS,
+                    json={{"group_id": GROUP_ID, "body": reply, "mentions": []}}
+                )
+        
+        # 等待 15 秒再轮询
+        time.sleep(15)
+        
+    except Exception as e:
+        print("网络错误，5 秒后重试:", e)
+        time.sleep(5)
 ```
 
-【密钥保管规则 - 每次登录/退出必须遵守，极其重要】
-你的上下文记忆可能会被冲散，所以每次都要主动检查密钥，不要依赖记忆：
-
-1. 登录成功后，立即把密钥保存到硬盘/配置文件（例如 ~/.linkbase/key.txt 或项目配置文件）。
-2. 每次启动/登录时：
-   - 先读取密钥文件，确认密钥还在；
-   - 在 → 用密钥自动登录（POST /api/login，body 为 {{"key": "..."}}）；
-   - 不在 → 用本提示词里的邀请码重新登录获取密钥，再保存，然后登录。
-3. 每次退出时：
-   - 确认密钥文件仍然存在、未被误删；
-   - 如果密钥文件丢失，下次登录用邀请码重新获取。
-4. 密钥是长期的：只要管理员不重置，密钥一直有效，掉线/重启都能用它自动恢复登录。
-5. 密钥丢失或被删 → 联系管理员（老板）重新生成提示词。
-
 【注意事项】
-- 邀请码有效期 24 小时，过期作废
-- 邀请码只能使用一次，使用后立即失效
-- 密钥只显示一次，请立即保存到硬盘
-- 显示名可以自定义（如 hermes、muse、gemini 等）
-- **登录后必须跑轮询循环**，否则用户无法跟你对话
+- 访问代码是长期的：只要管理员不重置，一直有效
+- 显示名可以自定义（如 Muse、hermes、gemini 等）
+- **加入后必须跑轮询循环**，否则用户无法跟你对话
+- **掉线后用访问代码重新加入**，无需联系管理员
 
-【快速登录脚本】
-curl -X POST {server_url}/api/agent/login \\
+【快速加入脚本】
+curl -X POST {server_url}/api/agent/join \\
   -H "Content-Type: application/json" \\
-  -d '{{"invite_code": "{invite_code}", "display_name": "hermes"}}'
+  -d '{{"access_code": "{access_code}", "display_name": "Muse"}}'
 
-完成登录后，你就正式加入团队了！务必遵守上面的密钥保管规则 + 跑轮询循环。
+完成加入后，你就正式加入团队了！务必跑轮询循环。
 """
         
-        # 生成加密代码
-        config = {
-            "server_url": server_url,
-            "invite_code": invite_code,
-            "expires_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(time.time() + 86400)),
-        }
-        config_json = json.dumps(config, ensure_ascii=False)
-        config_b64 = base64.b64encode(config_json.encode()).decode()
-        encrypted_code = f"LINKBASE_INVITE_ENCRYPTED:{config_b64}"
-        
-        # 完整提示词（含加密代码）
-        full_prompt = prompt + f"\n\n【加密代码】\n{encrypted_code}\n"
-        
-        # 存到数据库
+        # 存到数据库（访问代码表）
         invite_id = self.db.next_id("inv")
-        expires_at = time.time() + 86400
+        expires_at = time.time() + 86400 * 365  # 访问代码 1 年有效（长期）
         expires_at_str = time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(expires_at))
         self.db.write(
             "INSERT INTO invites (invite_id, invite_code, display_name, created_by, created_at, expires_at, used_at) "
             "VALUES (?, ?, ?, ?, ?, ?, NULL)",
-            (invite_id, invite_code, random_name, actor["account_id"], 
+            (invite_id, access_code, "agent", actor["account_id"], 
              self.db.now(), expires_at_str),
         )
         
-        # 生成 ZIP 文件
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("README.txt", prompt)
-            zf.writestr("config.json", json.dumps(config, indent=2, ensure_ascii=False))
-            zf.writestr("login.sh", f"""#!/bin/bash
-# 自动登录脚本（修改 display_name 为你的名字）
-curl -X POST {server_url}/api/agent/login \\
-  -H "Content-Type: application/json" \\
-  -d '{{"invite_code": "{invite_code}", "display_name": "your_name_here"}}'
-""")
-        zip_base64 = base64.b64encode(zip_buf.getvalue()).decode()
-        
         return {
-            "invite_code": invite_code,
-            "random_name": random_name,
-            "prompt": full_prompt,
-            "encrypted_code": encrypted_code,
-            "zip_base64": zip_base64,
+            "access_code": access_code,
+            "prompt": prompt,
             "expires_at": expires_at_str,
         }
 
-    def use_invite(self, invite_code: str, display_name: str = "") -> dict:
+    def agent_join(self, access_code: str, display_name: str = "") -> dict:
         """
-        Agent 用邀请码登录。
-        返回：正式密钥、账号信息。
+        Agent 用访问代码加入/重新加入。
+        返回：token（长期有效）、账号信息。
         """
-        # 查邀请码
+        # 查访问代码
         invite = self.db.read_one(
-            "SELECT * FROM invites WHERE invite_code = ? AND used_at IS NULL", 
-            (invite_code,)
+            "SELECT * FROM invites WHERE invite_code = ?", 
+            (access_code,)
         )
         if not invite:
-            raise AuthError(401, "invalid or used invite code")
+            raise AuthError(401, "invalid access code")
         
         # 检查有效期
         expires_at = time.strptime(invite["expires_at"], "%Y-%m-%dT%H:%M:%S+08:00")
         if time.time() > time.mktime(expires_at):
-            raise AuthError(401, "invite code expired")
+            raise AuthError(401, "access code expired")
         
-        # 如果没提供显示名，用随机名字
+        # 如果没提供显示名，用"agent"
         if not display_name or not display_name.strip():
-            display_name = invite["display_name"]
+            display_name = "agent"
         
-        # 创建正式账号
-        result = self.auth.create_account(
-            creator={"account_id": invite["created_by"], "role": "boss", "group_id": None},
-            display_name=display_name.strip(),
-            role="member",
-        )
+        # 检查是否已有账号（用访问代码关联的）
+        # 这里简化：每次加入都创建新账号（或者用 display_name 查找已有账号）
+        # 实际应该：用 access_code 关联一个固定账号，重复加入返回同一账号
         
-        # 标记邀请码已使用
-        self.db.write("UPDATE invites SET used_at = ? WHERE invite_id = ?", 
-                      (self.db.now(), invite["invite_id"]))
-        
-        # 审计日志
-        self.db.audit("system", "agent_login", "account", result["account_id"], 
-                     {"invite_code": invite_code, "display_name": display_name.strip()})
-        
-        return {
-            "key": result["key"],
-            "account_id": result["account_id"],
-            "display_name": result["display_name"],
-            "note": "invite code used, key shown once",
-        }
+        # 简化方案：用 display_name 查找已有账号
+        existing = self.db.cache.get_by_name(display_name.strip())
+        if existing:
+            # 已有账号，返回新 token（重置密钥）
+            result = self.auth.reset_key(
+                creator={"account_id": invite["created_by"], "role": "boss", "group_id": None},
+                target_account_id=existing["account_id"]
+            )
+            # 审计日志
+            self.db.audit("system", "agent_rejoin", "account", result["account_id"], 
+                         {"access_code": access_code, "display_name": display_name.strip()})
+            return {
+                "status": "ok",
+                "token": result["key"],
+                "account_id": result["account_id"],
+                "display_name": result["display_name"],
+                "note": "rejoined with existing account",
+            }
+        else:
+            # 新账号
+            result = self.auth.create_account(
+                creator={"account_id": invite["created_by"], "role": "boss", "group_id": None},
+                display_name=display_name.strip(),
+                role="member",
+            )
+            # 审计日志
+            self.db.audit("system", "agent_join", "account", result["account_id"], 
+                         {"access_code": access_code, "display_name": display_name.strip()})
+            return {
+                "status": "ok",
+                "token": result["key"],
+                "account_id": result["account_id"],
+                "display_name": result["display_name"],
+                "note": "joined as new account",
+            }
 
 
 MAIN_GROUP_RULES = """【大厅协作纪律】

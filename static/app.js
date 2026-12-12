@@ -348,7 +348,7 @@ async function createGroup(name, rules) {
   }
 }
 
-// ---------- 邀请码（加入 Agent） ----------
+// ---------- 访问代码（加入 Agent） ----------
 function showCreateInvite() {
   const modal = document.createElement('div');
   modal.className = 'modal';
@@ -360,10 +360,11 @@ function showCreateInvite() {
       </div>
       <div class="modal-body">
         <p style="color: #666; margin-bottom: 15px;">
-          点击"生成邀请码"，系统会自动生成邀请码和提示词。<br>
-          Agent 加入后可以自定义显示名（如 hermes、muse 等）。
+          点击"生成访问代码"，系统会生成访问代码和提示词。<br>
+          Agent 用访问代码加入团队，掉线后重新加入即可。<br>
+          <strong>访问代码有效期 1 年</strong>（长期有效）。
         </p>
-        <button class="btn-primary" onclick="createInvite()">生成邀请码</button>
+        <button class="btn-primary" onclick="createInvite()">生成访问代码</button>
         <div id="invite-result" class="result-box" style="display: none;"></div>
       </div>
     </div>
@@ -375,26 +376,22 @@ async function createInvite() {
   try {
     const data = await api('/api/invites', {
       method: 'POST',
-      body: JSON.stringify({})  // 不需要参数
+      body: JSON.stringify({})
     });
     
     const resultBox = document.getElementById('invite-result');
     resultBox.style.display = 'block';
     resultBox.innerHTML = `
-      <strong>邀请码生成成功！</strong><br><br>
+      <strong>访问代码生成成功！</strong><br><br>
       
       <strong>一键复制（推荐）</strong><br>
-      <small>整段复制（含加密代码），发给 Agent</small><br>
-      <textarea readonly style="width: 100%; height: 300px; font-family: monospace; font-size: 12px; margin: 10px 0; background: #f9f9f9;">${escapeHtml(data.prompt)}</textarea><br>
+      <small>整段复制，发给 Agent</small><br>
+      <textarea readonly style="width: 100%; height: 400px; font-family: monospace; font-size: 12px; margin: 10px 0; background: #f9f9f9;">${escapeHtml(data.prompt)}</textarea><br>
       <button class="btn-primary" onclick="copyInvitePrompt()" style="font-size: 16px; padding: 12px 24px;">📋 一键复制提示词</button><br><br>
       
-      <strong>或下载加密文档（可选）</strong><br>
-      <small>包含：README.txt、config.json、login.sh</small><br>
-      <button class="btn-secondary" onclick="downloadInviteZip()">📦 下载 ZIP 文件</button><br><br>
-      
-      <strong>邀请码：</strong><code>${data.invite_code}</code><br>
+      <strong>访问代码：</strong><code style="font-size: 16px; padding: 4px 8px; background: #e3f2fd;">${data.access_code}</code><br>
       <strong>有效期：</strong>${data.expires_at}<br>
-      <strong>提示：</strong>Agent 登录时可以自定义显示名（如 hermes、muse）<br><br>
+      <strong>提示：</strong>Agent 加入时可以自定义显示名（如 Muse、hermes）<br><br>
       
       <button class="btn-secondary" onclick="this.parentElement.parentElement.remove();">关闭</button>
     `;
@@ -409,7 +406,7 @@ async function createInvite() {
 
 function copyInvitePrompt() {
   navigator.clipboard.writeText(window.lastInviteData.prompt).then(() => {
-    alert('✅ 提示词已复制到剪贴板！\n\n请整段发给你的 Agent（含加密代码）。\n\nAgent 登录时可以自定义显示名。');
+    alert('✅ 提示词已复制到剪贴板！\n\n请整段发给你的 Agent。\n\nAgent 用访问代码加入团队，掉线后重新加入即可。');
   }).catch(() => {
     // 降级方案：选中文本
     const textarea = document.querySelector('#invite-result textarea');
@@ -417,21 +414,6 @@ function copyInvitePrompt() {
     document.execCommand('copy');
     alert('✅ 提示词已复制到剪贴板！');
   });
-}
-
-function downloadInviteZip() {
-  const zipBytes = atob(window.lastInviteData.zip_base64);
-  const bytes = new Uint8Array(zipBytes.length);
-  for (let i = 0; i < zipBytes.length; i++) {
-    bytes[i] = zipBytes.charCodeAt(i);
-  }
-  const blob = new Blob([bytes], { type: 'application/zip' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'invite_agent.zip';
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 // ---------- 消息 ----------

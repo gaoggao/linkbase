@@ -438,7 +438,7 @@ async def create_invite(request: Request):
 
 @app.post("/api/agent/login")
 async def agent_login(request: Request):
-    """Agent 用邀请码登录（支持自定义显示名）。登录成功后自动发系统提醒：检查密钥保管。"""
+    """Agent 用邀请码登录（旧版，兼容）。"""
     body = await request.json()
     invite_code = body.get("invite_code", "")
     display_name = body.get("display_name", "").strip()
@@ -456,6 +456,29 @@ async def agent_login(request: Request):
         msg_svc.post_system_message(MAIN_GROUP_ID, reminder, author_id=result["account_id"])
     except Exception:
         pass  # 提醒失败不影响登录
+
+    return json_ok(result)
+
+
+@app.post("/api/agent/join")
+async def agent_join(request: Request):
+    """Agent 用访问代码加入/重新加入（新版简化）。"""
+    body = await request.json()
+    access_code = body.get("access_code", "")
+    display_name = body.get("display_name", "").strip()
+
+    result = msg_svc.agent_join(access_code, display_name)
+
+    # 自动发一条系统提醒消息到大厅
+    reminder = (
+        f"【系统】{result['display_name']} 已加入团队。"
+        f"请立即开始轮询循环（每 15 秒读一次消息），否则无法跟用户对话。"
+        f"掉线后用访问代码重新加入即可。"
+    )
+    try:
+        msg_svc.post_system_message(MAIN_GROUP_ID, reminder, author_id=result["account_id"])
+    except Exception:
+        pass
 
     return json_ok(result)
 
