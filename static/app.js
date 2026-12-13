@@ -320,22 +320,29 @@ function renderMembers() {
       ${lastActiveHtml}
     `;
     
-    // 点击成员：boss 弹选择（@ 他 / 改名 / 踢下线），普通人直接 @
+    // 左键点成员 = @TA 发消息（基本功能，永远保留，照 QQ 群）
     if (!isMe && m.state !== 'frozen') {
       item.style.cursor = 'pointer';
-      item.title = isBoss ? ('点击操作：@ / 改名 / 踢下线 ' + m.display_name) : ('点击 @' + m.display_name);
-      item.addEventListener('click', () => {
-        if (isBoss) {
-          showMemberActions(m);
-        } else {
-          clickMember(m.display_name);
-        }
-      });
+      item.title = '点击 @' + m.display_name;
+      item.addEventListener('click', () => clickMember(m.display_name));
     } else if (isMe) {
       item.style.cursor = 'default';
       item.title = '这是你自己';
     }
-    
+
+    // 右侧"⋯"按钮 = 成员属性菜单（改名/禁言/设管理员/移出群聊，仅老板可见）
+    if (isBoss && !isMe) {
+      const btnMore = document.createElement('button');
+      btnMore.className = 'member-more';
+      btnMore.textContent = '⋯';
+      btnMore.title = '成员管理';
+      btnMore.addEventListener('click', (e) => {
+        e.stopPropagation();
+        showMemberActions(m);
+      });
+      item.appendChild(btnMore);
+    }
+
     list.appendChild(item);
   });
 }
@@ -385,8 +392,7 @@ function showMemberActions(m) {
     tip.textContent = '这是老板账号（你自己），不能改名或踢下线。';
     body.appendChild(tip);
   } else {
-    // 照 QQ 群成员菜单：@TA / 修改群名片(改名) / 设为管理员(组长) / 禁言 / 移出群聊(踢下线)
-    body.appendChild(mkBtn('@TA（发消息）', '#4a90e2', () => clickMember(m.display_name)));
+    // 成员属性菜单（属性操作在这里；@ 直接用左键点成员）
     body.appendChild(mkBtn('修改群名片（改名）', '#7b8a9a', () => renameAccount(m.account_id, m.display_name)));
 
     // 设为管理员 / 取消管理员（组长）

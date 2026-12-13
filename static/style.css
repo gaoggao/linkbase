@@ -265,3 +265,17 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
   flex-shrink: 0;
 }
 .member-rename:hover { background: #357abd; }
+
+/* 成员属性按钮（⋯，右键菜单替代） */
+.member-more {
+  background: none;
+  color: #999;
+  border: none;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+.member-more:hover { background: #ddd; color: #333; }
