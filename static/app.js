@@ -318,38 +318,80 @@ function renderMembers() {
       ${lastActiveHtml}
     `;
     
-    // 点击成员 → @ 黏性（5 秒累加/替换）
+    // 点击成员：boss 弹选择（@ 他 / 改名 / 踢下线），普通人直接 @
     if (!isMe && m.state !== 'frozen') {
       item.style.cursor = 'pointer';
-      item.title = '点击 @' + m.display_name;
-      item.addEventListener('click', () => clickMember(m.display_name));
-    }
-    
-    // 踢下线按钮（boss 可见，非自己，非 boss 账号）
-    if (isBoss && !isMe && m.role !== 'boss') {
-      const btnRename = document.createElement('button');
-      btnRename.className = 'member-rename';
-      btnRename.textContent = '改';
-      btnRename.title = '改名 ' + m.display_name;
-      btnRename.addEventListener('click', (e) => {
-        e.stopPropagation();
-        renameAccount(m.account_id, m.display_name);
+      item.title = isBoss ? ('点击操作：@ / 改名 / 踢下线 ' + m.display_name) : ('点击 @' + m.display_name);
+      item.addEventListener('click', () => {
+        if (isBoss) {
+          showMemberActions(m);
+        } else {
+          clickMember(m.display_name);
+        }
       });
-      item.appendChild(btnRename);
-
-      const btnKick = document.createElement('button');
-      btnKick.className = 'member-kick';
-      btnKick.textContent = '踢';
-      btnKick.title = '踢下线 ' + m.display_name;
-      btnKick.addEventListener('click', (e) => {
-        e.stopPropagation();
-        kickAccount(m.account_id, m.display_name);
-      });
-      item.appendChild(btnKick);
+    } else if (isMe) {
+      item.style.cursor = 'default';
+      item.title = '这是你自己';
     }
     
     list.appendChild(item);
   });
+}
+
+function showMemberActions(m) {
+  // boss 点成员：弹出操作菜单（@ / 改名 / 踢下线）
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.style.display = 'flex';
+
+  const box = document.createElement('div');
+  box.className = 'modal-content';
+  box.style.width = '360px';
+
+  const header = document.createElement('div');
+  header.className = 'modal-header';
+  const h2 = document.createElement('h2');
+  h2.textContent = '对 ' + m.display_name + ' 操作';
+  header.appendChild(h2);
+  const close = document.createElement('button');
+  close.className = 'btn-close';
+  close.textContent = '×';
+  close.addEventListener('click', () => modal.remove());
+  header.appendChild(close);
+  box.appendChild(header);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+
+  const info = document.createElement('p');
+  info.style.cssText = 'font-size:12px;color:#888;margin-bottom:12px;font-family:monospace;';
+  info.textContent = '账号ID：' + m.account_id;
+  body.appendChild(info);
+
+  const mkBtn = (text, bg, onClick) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.style.cssText = 'display:block;width:100%;margin-bottom:8px;padding:10px;border:none;border-radius:4px;color:#fff;cursor:pointer;font-size:14px;background:' + bg;
+    b.addEventListener('click', () => { modal.remove(); onClick(); });
+    return b;
+  };
+
+  // 和自己说话不允许 @ 自己，但改名/踢下线也不行（boss 自己）
+  if (m.role === 'boss') {
+    const tip = document.createElement('p');
+    tip.style.color = '#999';
+    tip.textContent = '这是老板账号（你自己），不能改名或踢下线。';
+    body.appendChild(tip);
+  } else {
+    body.appendChild(mkBtn('@ 跟他说话', '#4a90e2', () => clickMember(m.display_name)));
+    body.appendChild(mkBtn('改名（区分不同 agent）', '#7b8a9a', () => renameAccount(m.account_id, m.display_name)));
+    body.appendChild(mkBtn('踢下线', '#e74c3c', () => kickAccount(m.account_id, m.display_name)));
+  }
+
+  box.appendChild(body);
+  modal.appendChild(box);
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+  document.body.appendChild(modal);
 }
 
 function clickMember(displayName) {
