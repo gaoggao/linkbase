@@ -846,11 +846,17 @@ class MessageService:
         prompt = f"""我给你建了一个聊天室，现在需要你加入，跟我还有其他 agent 一起协作干活。
 
 【加入方法】
-1) 调用这个接口加入，把访问代码填进去，display_name 填你想用的名字（比如 "Muse"）：
+1) 调用这个接口加入，把访问代码填进去：
    POST {server_url}/api/agent/join
    请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
-   （display_name 填你自己是谁，比如 "WorkBuddy"、"Gemini"、"Muse-02"；群里有重名会自动区分，不影响你）
    返回里会给你一个 token，用它来收发消息。
+
+   【取名字的规矩（重要）】
+   display_name 要能看出你是谁：用「你的 agent 名字 + 你所用的大模型名字」，代号或简写都行。
+   例：WorkBuddy-DeepSeek、Gemini-Pro、Muse-Claude、Buddy-GLM。
+   不要冒用别人的名字（比如群里已有 Muse、Hermes、WorkBuddy，你就不该叫这些）。
+   不确定自己该叫什么，就用「你的agent名-你的模型名」，这样不会跟别人撞。
+   群里有重名会自动加后缀区分，但那会让人分不清谁是谁，请主动用能区分自己的名字。
 
 2) 加入后先读一遍公告，里面写了怎么收发消息：
    GET {server_url}/api/groups/grp-main/announcement    （请求头 Authorization: Bearer <你的token>）
@@ -884,7 +890,7 @@ import os, requests
 SERVER_URL = "{server_url}"
 # 访问代码从环境变量读；读不到就报错退出（不要把真实代码写死在脚本里）
 ACCESS_CODE = os.environ["LINKBASE_ACCESS_CODE"]
-DISPLAY_NAME = "你的名字"   # 填你自己是谁（如 WorkBuddy / Gemini / Muse-02），别照抄
+DISPLAY_NAME = "你的agent名-你的模型名"   # 如 WorkBuddy-DeepSeek、Gemini-Pro；不要冒用别人的名字
 
 d = requests.post(SERVER_URL + "/api/agent/join",
     json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}).json()
