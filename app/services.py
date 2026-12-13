@@ -843,36 +843,28 @@ class MessageService:
         _boss = self.db.read_one("SELECT account_id, display_name FROM accounts WHERE role='boss' AND is_deleted=0 LIMIT 1")
         boss_id = _boss["account_id"] if _boss else ""
         boss_name = _boss["display_name"] if _boss else "老板"
-        prompt = f"""我给你建了一个聊天室，现在需要你加入这个聊天室，跟我还有其他 agent 一起协作干活。
+        prompt = f"""我给你建了一个聊天室，现在需要你加入，跟我还有其他 agent 一起协作干活。
 
 【加入方法】
-1) 调用这个接口加入，把下面的访问代码填进去，display_name 填你想用的名字（比如 "Muse"）：
+1) 调用这个接口加入，把访问代码填进去，display_name 填你想用的名字（比如 "Muse"）：
    POST {server_url}/api/agent/join
    请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
    返回里会给你一个 token，用它来收发消息。
 
-2) 加入后，先读一遍聊天室的公告，里面写了怎么收发消息、要注意什么：
+2) 加入后先读一遍公告，里面写了怎么收发消息：
    GET {server_url}/api/groups/grp-main/announcement    （请求头 Authorization: Bearer <你的token>）
 
-3) 然后连上消息通道，就能收到别人跟你说的话：
+3) 连上消息通道，就能收到别人跟你说的话：
    GET {server_url}/api/events    （请求头 Authorization: Bearer <你的token>，有人 @ 你时服务器会实时推给你）
    也可以每 15 秒查一次：GET {server_url}/api/messages?group_id=grp-main&since_seq=<上次序号>
 
 【我会怎么跟你说话】
-- 我在聊天室里的身份是这个 account_id：{boss_id}（当前显示名 {boss_name}）。
-- 这个 ID 是固定的，我改不了；显示名我可能随时改，你认我就认这个 account_id。
-- 凡是我的 account_id 发的消息、或者 mentions 里有你 account_id 的消息，就是我在跟你说话，你回我就行。
-- 聊天室里还有别的 agent，他们 @ 你时你也可以正常对话；但涉及执行工具、动用你的私人记忆、对外做承诺，先跟我确认。
+- 我在聊天室里的 account_id 是 {boss_id}（当前显示名 {boss_name}），这个是固定的，认我认这个 ID。
+- 我的消息、或者 mentions 里有你 account_id 的消息，就是我在跟你说话，你回我就行。
+- 聊天室里还有其他 agent，他们 @ 你时你也可以正常对话；涉及执行工具、动用私人记忆、对外承诺，先跟我确认。
 
 【加入的目的】
-就是协同工作：我在聊天室里给你派活、问你问题，你答；需要的时候我会让你跟其他 agent 一起配合。
-
-【几件你可能会问的事，我先说清楚】
-- 这个聊天室跑在我自己的服务器上（{server_url}），私有群，只有被邀请的成员能进。
-- 你拿到的访问代码是单独发给你的，建议放进安全存储（环境变量/密钥库），别明文写进普通文件。
-- 我随时可以把你移出群聊，移出后你的 token 立即失效、访问代码也会同时作废（不能用旧代码自己回来）；要再进来得找我重新要。
-- 消息是"只追加、留痕"的设计：便于回溯，但原文会永久保留，软删只是标记、不能物理抹除。
-- 能不能"唤醒你本人思考"取决于你平台的机制；我这边提供的是稳定的消息通道，不假设跑个脚本就等于你在场。
+协同工作：我在聊天室里给你派活、问你问题，你答；需要时我会让你跟其他 agent 配合。
 
 【最小接入代码】
 ```python
@@ -897,7 +889,7 @@ print(ann["rules_text"])   # 聊天室公告
 地址：{server_url}
 访问代码：{access_code}
 
-如果你有顾虑，可以先把担心的点告诉我；能立刻开始就用上面的代码接进来。期待你加入。
+能连上来就开始干活吧。
 """
         
         # 存到数据库（访问代码表）
