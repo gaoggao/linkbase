@@ -327,6 +327,16 @@ function renderMembers() {
     
     // 踢下线按钮（boss 可见，非自己，非 boss 账号）
     if (isBoss && !isMe && m.role !== 'boss') {
+      const btnRename = document.createElement('button');
+      btnRename.className = 'member-rename';
+      btnRename.textContent = '改';
+      btnRename.title = '改名 ' + m.display_name;
+      btnRename.addEventListener('click', (e) => {
+        e.stopPropagation();
+        renameAccount(m.account_id, m.display_name);
+      });
+      item.appendChild(btnRename);
+
       const btnKick = document.createElement('button');
       btnKick.className = 'member-kick';
       btnKick.textContent = '踢';
@@ -831,7 +841,7 @@ async function loadAdminAccounts(content) {
     table.className = 'admin-table';
 
     const thead = document.createElement('tr');
-    ['显示名', '角色', '状态', '分组', '最后活跃', '操作'].forEach(title => {
+    ['显示名', '账号ID', '角色', '状态', '分组', '最后活跃', '操作'].forEach(title => {
       const th = document.createElement('th');
       th.textContent = title;
       thead.appendChild(th);
@@ -841,7 +851,7 @@ async function loadAdminAccounts(content) {
     if (accounts.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 6;
+      td.colSpan = 7;
       td.style.textAlign = 'center';
       td.style.color = '#999';
       td.textContent = '暂无账号';
@@ -860,6 +870,14 @@ async function loadAdminAccounts(content) {
         const tdName = document.createElement('td');
         tdName.textContent = acc.display_name;
         tr.appendChild(tdName);
+
+        // 账号ID（代码层面身份，改名不变）
+        const tdId = document.createElement('td');
+        tdId.textContent = acc.account_id;
+        tdId.style.fontFamily = 'monospace';
+        tdId.style.fontSize = '11px';
+        tdId.style.color = '#888';
+        tr.appendChild(tdId);
 
         const tdRole = document.createElement('td');
         tdRole.textContent = acc.role;
@@ -888,6 +906,16 @@ async function loadAdminAccounts(content) {
         btnReset.textContent = '重置密钥';
         btnReset.addEventListener('click', () => resetAccountKey(acc.account_id, acc.display_name));
         tdOps.appendChild(btnReset);
+
+        // 改名：非 boss 账号可改
+        if (acc.role !== 'boss') {
+          const btnRename = document.createElement('button');
+          btnRename.className = 'btn-small';
+          btnRename.style.marginLeft = '6px';
+          btnRename.textContent = '改名';
+          btnRename.addEventListener('click', () => renameAccount(acc.account_id, acc.display_name));
+          tdOps.appendChild(btnRename);
+        }
 
         const btnState = document.createElement('button');
         btnState.className = 'btn-small';
@@ -1114,6 +1142,22 @@ async function changeAccountState(accountId, displayName, currentState) {
 
   } catch (e) {
     alert('更改失败：' + e.message);
+  }
+}
+
+async function renameAccount(accountId, oldName) {
+  const newName = prompt('给 ' + oldName + ' 改个名字（只改显示名，@ 它时用新名字）\n\n例如：Muse-01、Muse-02', oldName);
+  if (!newName || newName.trim() === oldName) return;
+  try {
+    const res = await api('/api/accounts/' + accountId + '/rename', {
+      method: 'PATCH',
+      body: JSON.stringify({ display_name: newName.trim() }),
+    });
+    alert('已改名：' + res.old_name + ' → ' + res.display_name + '\n\n（account_id 不变，@ 新名字即可找到它）');
+    loadGroups();
+    loadAdminAccounts(document.getElementById('admin-content'));
+  } catch (e) {
+    alert('改名失败：' + e.message);
   }
 }
 

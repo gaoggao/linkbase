@@ -573,6 +573,15 @@ async def kick_account(request: Request, account_id: str):
     return json_ok(result)
 
 
+@app.patch("/api/accounts/{account_id}/rename")
+async def rename_account(request: Request, account_id: str):
+    """改名（老板可改）：只改显示名，account_id 不变。"""
+    actor = get_actor(request)
+    body = await request.json()
+    result = auth.rename_account(actor, account_id, body.get("display_name", ""))
+    return json_ok(result)
+
+
 @app.patch("/api/accounts/{account_id}/state")
 async def set_state(request: Request, account_id: str):
     actor = get_actor(request)

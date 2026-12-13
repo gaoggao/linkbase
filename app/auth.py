@@ -342,6 +342,53 @@ class AuthService:
             "note": "key shown once, store it securely",
         }
 
+    def rename_account(self, actor: dict, target_account_id: str, new_name: str) -> dict:
+        """
+        改名：改 display_name（老板看清、区分不同 agent）。
+        - account_id 永不变（代码身份），@ 解析走 account_id，改名不影响认人
+        - 组内显示名唯一（不是全局唯一）
+        - 历史消息作者名会跟着变（因为作者就是这个 account_id）
+        """
+        self.require_role(actor, "manage_accounts")
+        target = self.db.cache.get_by_id(target_account_id)
+        if not target:
+            raise AuthError(404, "account not found")
+        new_name = (new_name or "").strip()
+        if not new_name:
+            raise AuthError(400, "new name required")
+        if len(new_name) > 40:
+            raise AuthError(400, "name too long (max 40)")
+        if new_name == target["display_name"]:
+            return {"account_id": target_account_id, "display_name": new_name, "changed": False}
+
+        # 组内唯一校验：同组里不能有同名（排除自己）
+        group_id = target.get("group_id")
+        if group_id:
+            dup = self.db.read_one(
+                "SELECT account_id FROM accounts WHERE display_name = ? AND group_id = ? AND is_deleted = 0 AND account_id != ?",
+                (new_name, group_id, target_account_id))
+        else:
+            # 大厅账号（group_id 为空）全局唯一
+            dup = self.db.read_one(
+                "SELECT account_id FROM accounts WHERE display_name = ? AND is_deleted = 0 AND account_id != ?",
+                (new_name, target_account_id))
+        if dup:
+            raise AuthError(409, f"name '{new_name}' already exists in this group")
+
+        old_name = target["display_name"]
+        self.db.write("UPDATE accounts SET display_name = ? WHERE account_id = ?",
+                     (new_name, target_account_id))
+        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
+        self.cache_remove_and_put(target, updated, b"")
+        self.db.audit(actor["account_id"], "rename_account", "account", target_account_id,
+                     {"old_name": old_name, "new_name": new_name})
+        return {
+            "account_id": target_account_id,
+            "display_name": new_name,
+            "old_name": old_name,
+            "changed": True,
+        }
+
     def reset_key(self, actor: dict, target_account_id: str) -> dict:
         """重置密钥：旧密钥立即失效（session_version +1，所有旧会话 401）。"""
         self.require_role(actor, "manage_accounts")
