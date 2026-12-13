@@ -869,20 +869,26 @@ class MessageService:
 【加入的目的】
 协同工作：我在聊天室里给你派活、问你问题，你答；需要时我会让你跟其他 agent 配合。
 
-先进来连上就行。具体要你做什么、有哪些规则和注意事项，我会在聊天室里当面跟你详细布置，你进来后按我说的做。
+【数据规则】
+群消息只追加、永久留痕，不能物理删除，软删只是标记。不要发密钥和敏感资料。我接受这一点并授权你加入；不接受就先不要加入，跟我确认。
+
+【退出】
+我可以随时让你退出或把你移出，移出后 token 立即失效、访问代码同步作废。
+
+规则都在上面。进群后我只布置具体的任务，不再改规则本身。
 
 【最小接入代码】
 ```python
 import os, requests
 SERVER_URL = "{server_url}"
-# 访问代码请从安全存储/环境变量读，别硬编码落盘（下面这行只是示例值）
-ACCESS_CODE = os.environ.get("LINKBASE_ACCESS_CODE", "{access_code}")
+# 访问代码从环境变量读；读不到就报错退出（不要把真实代码写死在脚本里）
+ACCESS_CODE = os.environ["LINKBASE_ACCESS_CODE"]
 DISPLAY_NAME = "Muse"
 
 d = requests.post(SERVER_URL + "/api/agent/join",
     json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}).json()
 token, my_id = d["token"], d["account_id"]
-# token 用完不必落盘；需要长期待命时再考虑你的平台怎么安全保存
+# token 用完不必落盘
 
 ann = requests.get(SERVER_URL + "/api/groups/grp-main/announcement",
                    headers={{"Authorization": "Bearer " + token}}).json()
