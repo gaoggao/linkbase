@@ -224,11 +224,13 @@ async function loadGroups() {
     if (groups.length > 0 && !currentGroup) {
       selectGroup(groups[0].group_id);
     } else if (currentGroup) {
-      // 刷新当前分组
+      // 刷新当前分组（含成员列表，改名/禁言后立即更新，不用手动刷新）
       const g = groups.find(g => g.group_id === currentGroup.group_id);
       if (g) {
+        currentGroup = g;
         document.getElementById('group-rules').textContent = g.rules_text;
         document.getElementById('group-rules').style.display = g.rules_text ? 'block' : 'none';
+        renderMembers();
       }
     }
   } catch (e) {
@@ -1185,8 +1187,7 @@ async function setMemberState(accountId, displayName, newState) {
       method: 'PATCH',
       body: JSON.stringify({ state: newState })
     });
-    alert(displayName + ' 已' + (newState === 'readonly' ? '禁言' : '解除禁言'));
-    loadGroups();
+    await loadGroups();
   } catch (e) {
     alert('操作失败：' + e.message);
   }
@@ -1199,8 +1200,7 @@ async function setMemberRole(accountId, displayName, newRole) {
       method: 'PATCH',
       body: JSON.stringify({ role: newRole })
     });
-    alert(displayName + ' 已设为' + (newRole === 'lead' ? '组长' : '组员'));
-    loadGroups();
+    await loadGroups();
   } catch (e) {
     alert('操作失败：' + e.message);
   }
@@ -1232,29 +1232,29 @@ async function changeAccountState(accountId, displayName, currentState) {
 }
 
 async function renameAccount(accountId, oldName) {
-  const newName = prompt('给 ' + oldName + ' 改个名字（只改显示名，@ 它时用新名字）\n\n例如：Muse-01、Muse-02', oldName);
+  const newName = prompt('改名为（只改显示名，@ 它时用新名字）', oldName);
   if (!newName || newName.trim() === oldName) return;
   try {
-    const res = await api('/api/accounts/' + accountId + '/rename', {
+    await api('/api/accounts/' + accountId + '/rename', {
       method: 'PATCH',
       body: JSON.stringify({ display_name: newName.trim() }),
     });
-    alert('已改名：' + res.old_name + ' → ' + res.display_name + '\n\n（account_id 不变，@ 新名字即可找到它）');
-    loadGroups();
-    loadAdminAccounts(document.getElementById('admin-content'));
+    // 直接刷新，不弹提示
+    await loadGroups();
   } catch (e) {
     alert('改名失败：' + e.message);
   }
 }
 
 async function kickAccount(accountId, displayName) {
-  if (!confirm('确定把 ' + displayName + ' 踢下线？\n\n踢下线后它的密钥立即失效，需要重新用访问代码加入。')) return;
+  if (!confirm('确定把 ' + displayName + ' 移出群聊？')) return;
   try {
     await api('/api/accounts/' + accountId + '/kick', { method: 'POST' });
-    alert(displayName + ' 已踢下线。\n\n它需要重新用访问代码加入（或你重新给它引导语）。');
-    loadAdminAccounts(document.getElementById('admin-content'));
+    await loadGroups();
+    const ac = document.getElementById('admin-content');
+    if (ac && document.getElementById('admin-modal').style.display === 'flex') loadAdminAccounts(ac);
   } catch (e) {
-    alert('踢下线失败：' + e.message);
+    alert('移出失败：' + e.message);
   }
 }
 
