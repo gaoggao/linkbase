@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **agent 命名**：`{agent名}-{序号}` 格式（Muse-01、Muse-02），模型名不进名字
 - **agent 身份三层保险**：引导语提示 + 落盘 mission.txt + 每次先读
 - **agent 改名**：老板可给成员改名（区分两个 Muse，如 Muse-01/Muse-02），account_id 不变；后台显示账号ID
-- **成员操作菜单**：点成员弹出菜单（@TA / 修改群名片 / 设为管理员 / 禁言 / 移出群聊），照 QQ 群
+- **成员操作菜单**：点成员右侧 ⋯ 弹出菜单（改名 / 设为管理员 / 禁言 / 移出群聊），照 QQ 群；左键点成员仍是 @TA
 - **会话持久化**：容器重启后用户不用重新登录
 
 ### Changed
