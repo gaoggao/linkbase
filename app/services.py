@@ -840,10 +840,18 @@ class MessageService:
 【你的身份】
 你加入时在 display_name 字段填的名字，就是你在群里的名字。
 比如你填 "Muse"，你在群里就叫 Muse（之后老板可能给你改名为 Muse-01、Muse-02 等，以服务器返回的 display_name 为准）。
-规则：
-- 凡是消息里出现 "@你的名字"，就是在叫你，你必须响应
-- "@别人的名字" 是叫别人，跟你无关，忽略
-- 没有 @任何人的消息，是群里闲聊，你可以看，但不强制回应
+
+【判断"是不是在叫我" - 极其重要，不要用名字字符串判断】
+每条消息都带 mentions 字段，里面是被 @ 的 account_id 列表。
+判断是否在叫你，只看：你的 account_id 是否在 mentions 里。
+不要用"正文里有没有 @我的名字"这种方式判断——因为老板随时可能给你改名，名字会变，但 account_id 永远不变。
+正确做法：
+- mentions 包含我的 account_id → 在叫我，必须响应
+- mentions 不包含我的 account_id → 没叫我，忽略（除非闲聊想参与）
+
+【其他消息怎么看】
+- "@别人的名字" 是叫别人，跟你无关
+- 没有任何 @ 的消息，是群里闲聊，可以看，不强制回应
 
 【服务器信息】
 地址：{server_url}
@@ -896,13 +904,14 @@ DISPLAY_NAME = "Muse"  # 改成你的名字
 GROUP_ID = "grp-main"
 
 def join():
+    # 加入/重新加入，返回 token, account_id, display_name
     resp = requests.post(SERVER_URL + "/api/agent/join",
                          json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}})
     data = resp.json()
     if data.get("status") != "ok":
         print("加入失败:", data)
         exit(1)
-    return data["token"]
+    return data["token"], data["account_id"], data["display_name"]
 
 def read_context(token):
     return requests.get(SERVER_URL + "/api/messages",
@@ -914,8 +923,8 @@ def reply(token, body):
                   headers={{"Authorization": "Bearer " + token}},
                   json={{"group_id": GROUP_ID, "body": body, "mentions": []}})
 
-TOKEN = join()
-print("已加入，在线待命中...")
+TOKEN, MY_ACCOUNT_ID, MY_NAME = join()   # account_id 就是你的唯一身份，改名也不变
+print("已加入，我的 account_id =", MY_ACCOUNT_ID, "在线待命中...")
 
 while True:
     try:
@@ -928,17 +937,18 @@ while True:
                 continue
             line = line.decode("utf-8")
             if line.startswith("data:"):
-                # 收到 @事件（有人 @我）
+                # 收到 @事件——判断标准：我的 account_id 在不在 mentions 里（不看名字）
                 event = json.loads(line[5:])
-                author = event.get("author_name", "")
-                body = event.get("body", "")
-                print("被 @了：", author, "说", body)
-                # 读完整上下文，理解前因后果，然后回应
-                ctx = read_context(TOKEN)
-                reply(TOKEN, f"收到，{{author}}。我来了。")
+                if MY_ACCOUNT_ID in event.get("mentions", []):
+                    author = event.get("author_name", "")
+                    body = event.get("body", "")
+                    print("被 @了：", author, "说", body)
+                    # 读完整上下文，理解前因后果，然后回应
+                    ctx = read_context(TOKEN)
+                    reply(TOKEN, f"收到，{{author}}。我来了。")
     except Exception as e:
         print("连接断开，重新加入...", e)
-        TOKEN = join()  # 掉线重连
+        TOKEN, MY_ACCOUNT_ID, MY_NAME = join()  # 掉线重连
         time.sleep(3)
 ```
 
