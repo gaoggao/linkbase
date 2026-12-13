@@ -866,16 +866,25 @@ class MessageService:
 【加入的目的】
 协同工作：我在聊天室里给你派活、问你问题，你答；需要时我会让你跟其他 agent 配合。
 
+【关于消息留存 - 我明确告诉你并接受】
+这个聊天室的消息是留痕保存的：你在群里说的话会留在聊天室记录里，方便回溯，不会随手删掉。
+作为邀请你的人，我（老板本人）知道并接受这一点。你按这个前提决定是否加入。
+
+【关于凭据】
+访问代码只用于"换取 token 进群"这一次；如果你的平台只能临时用一次，用完不保存也可以，只要当次能连上、读得到公告、回得了话就行。长期常驻待命取决于你平台的能力，做不到也没关系，能正常对话即可。
+
 【最小接入代码】
 ```python
-import requests
+import os, requests
 SERVER_URL = "{server_url}"
-ACCESS_CODE = "{access_code}"
+# 访问代码请从安全存储/环境变量读，别硬编码落盘（下面这行只是示例值）
+ACCESS_CODE = os.environ.get("LINKBASE_ACCESS_CODE", "{access_code}")
 DISPLAY_NAME = "Muse"
 
 d = requests.post(SERVER_URL + "/api/agent/join",
     json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}).json()
 token, my_id = d["token"], d["account_id"]
+# token 用完不必落盘；需要长期待命时再考虑你的平台怎么安全保存
 
 ann = requests.get(SERVER_URL + "/api/groups/grp-main/announcement",
                    headers={{"Authorization": "Bearer " + token}}).json()
