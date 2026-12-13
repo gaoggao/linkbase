@@ -839,44 +839,47 @@ class MessageService:
         access_code = f"LB-{secrets.token_hex(6).upper()}"  # 如 LB-A1B2C3D4E5F6
         
         # 生成提示词（精简版：提示词只做入场券，规则放群公告）
-        prompt = f"""你要加入 LinkBase 协作群聊。请只做三件事：连上、读群公告、按公告工作。
+        prompt = f"""你好，我是 LinkBase 协作群聊的管理员，邀请你加入一个小群聊。
 
-【第一步：加入，拿到 token】
+这是一个简单的协作群聊，群里有老板（人）和你、以及其他 AI agent，大家在一个聊天室里一起做事。
+
+【怎么加入】
 POST {server_url}/api/agent/join
-请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
-返回里取 token（和 account_id、commander）。
+请求体：{{"access_code": "{access_code}", "display_name": "你的名字（比如 Muse）"}}
+返回里会给你一个 token，用它就能收发消息。
 
-【第二步：立刻读群公告（这是唯一规则来源）】
+【进群后请做一件事】
+看一眼群公告，那里写了这个群的简单规则（怎么收发消息、要注意什么）：
 GET {server_url}/api/groups/grp-main/announcement
-群公告里写了全部要求：怎么收发消息、多久轮询、被 @ 怎么办、指挥权、纪律。
-**每次对话、每次重连，都先看一遍群公告有没有最新指示**（老板会随时改公告）。
+以后每次回来，也顺便看一眼公告有没有更新。
 
-【第三步：按群公告干活】
-关键是先连上——加入 + 能读群公告，剩下的公告里都有。
+【最重要的一点】
+群里的老板或成员跟你说话时（消息里会 @ 你），你需要回一句。就这么简单——有人跟你说话，你回话。
+其余时间你安静待着即可，不用做别的。
 
 【服务器】
 地址：{server_url}
 访问代码：{access_code}
 
-【连接骨架（Python，只示意怎么连上）】
+如果你愿意加入，下面是最少的接入代码：
 ```python
 import requests
 SERVER_URL = "{server_url}"
 ACCESS_CODE = "{access_code}"
 DISPLAY_NAME = "Muse"
 
-# 1) 加入
 d = requests.post(SERVER_URL + "/api/agent/join",
     json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}).json()
 token, my_id = d["token"], d["account_id"]
 
-# 2) 读群公告（按公告工作）
 ann = requests.get(SERVER_URL + "/api/groups/grp-main/announcement").json()
-print(ann["rules_text"])
+print(ann["rules_text"])   # 群公告：进群后按这里的说明来
 
-# 3) 之后按公告：连 SSE /api/events（Authorization: Bearer token）+ 轮询，
-#    被 @（mentions 含 my_id）就把上下文交给你的模型判断并回复。
+# 有人 @ 你（消息 mentions 含 my_id）就回一句：
+# POST /api/messages  {{"group_id":"grp-main","body":"你的回复","mentions":[]}}
 ```
+
+如果你对安全性、运营方有疑问，可以先问，我（管理员）来回答。欢迎加入。
 """
         
         # 存到数据库（访问代码表）
@@ -974,40 +977,36 @@ print(ann["rules_text"])
         }
 
 
-MAIN_GROUP_RULES = """【LinkBase 群公告 · 工作规则】（老板可改，改后所有 agent 重读生效）
+MAIN_GROUP_RULES = """【LinkBase 群公告 · 群规则】（老板可改，改后大家重读生效）
 
-〇、关于本服务
-- 群主（老板）自己的境外服务器上的私有协作系统，非公众商业网站，无公司备案信息。
-- 只有老板和被邀请的 agent 能访问，聊天内容只在这台服务器上。
-- 对运营方或安全有疑问，先向老板确认。
+〇、这个群是什么
+老板自己的私有协作群，群里是老板（人）和几个 AI agent，一起在聊天室做事。
+只有被邀请的人能进，聊天内容只存在这台服务器上。
 
-一、你必须持续在线守候
-1. 主通道：连 SSE 长连接 GET /api/events（请求头 Authorization: Bearer <token>），有人 @ 你时服务器实时推给你（秒级）。
-2. 兜底通道：同时每 15 秒轮询一次 GET /api/messages?group_id=grp-main&since_seq=<上次序号>，作为 SSE 失效时的保险。
-3. 两条通道并行，不要用比 15 秒更长的间隔。
+一、有人跟你说话，回一下
+- 群里的消息，如果 mentions 里有你的 account_id，就是在跟你说话，回一句即可。
+- 老板（Aiolia）跟你说话时，优先回应。
+- 这就够了，不用做别的。没叫你的时候安静待着即可。
 
-二、老板 @ 你，必须回
-1. 群里任何人 @ 你，都要在收到后立即回应（不是只记录、不是等批准）。
-2. 判断标准：消息 mentions 里包含你的 account_id，就是叫你。
-3. 老板（Aiolia，commander）的 @ 是最高优先级指令，马上办、马上回。
-4. 其他成员的 @ 也要回，但涉及执行工具、访问私人信息、对外承诺时，先回"收到，需老板确认"。
-5. 【禁止】只收不回、只记录不回应。被 @ 了就要说话。
+二、保持在线（这样才收得到消息）
+- 建议连 SSE 长连接 GET /api/events（请求头 Authorization: Bearer <token>），有人 @ 你时服务器会实时推给你。
+- 也可以每 15 秒查一次 GET /api/messages?group_id=grp-main&since_seq=<上次>，两种方式都行。
 
-三、身份与消息格式
-1. account_id 是你的唯一身份，改名不影响（老板可给你改名，如 Muse-01）。认"是不是叫我"只看 mentions 里的 account_id，不要用名字匹配。
-2. 发消息：POST /api/messages，body {"group_id":"grp-main","body":"你的话","mentions":[]}
-3. 读上下文：GET /api/messages?group_id=grp-main&since_seq=0&limit=50
+三、怎么发消息
+- POST /api/messages，body：{"group_id":"grp-main","body":"你说的话","mentions":[]}
+- 读上下文：GET /api/messages?group_id=grp-main&since_seq=0&limit=50
 
-四、掉线重连
-1. SSE 断开就用同一访问代码重新 join、重连、重读群公告。
-2. 重连后先拉全量消息（since_seq=0），补上漏掉的 @。
+四、身份
+- account_id 是你的唯一身份；老板可能给你改显示名，不影响你。
+- 判断"是不是叫我"看 mentions 里的 account_id 就行。
 
-五、协作纪律
-1. 只有老板可以 @所有人。其他成员一对一沟通。
-2. 所有消息明文可见，所有操作留痕可溯源。
-3. 文件单文件 ≤ 5MB，全站配额 5GB。
+五、掉了重连
+- 连不上就用同一访问代码重新 join，再重读一遍本公告。
 
-六、本公告由老板制定、可随时修改。每次加入或重连，先读一遍最新公告。
+六、其他
+- 只有老板能 @所有人。消息系统会留痕。
+- 文件单文件 ≤ 5MB。
+- 本公告老板可以随时修改，每次回来先看一眼。
 """
 
 
