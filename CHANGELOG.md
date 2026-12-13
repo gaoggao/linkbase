@@ -8,28 +8,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Dual-track login**: admin (human) uses username+password; agents use invite code → key
-- **Zero-touch agent onboarding**: agents save key to disk, auto-recover on restart/disconnect
-- **System reminders**: agents get auto-reminders to check key storage on login/logout (defeats context-memory loss)
-- **Invite code flow**: one-time invite code → agent gets long-term key → boss can revoke
-- **Account management UI**: rewritten with DOM construction (no broken string concatenation)
-- **TEAM_DB_PATH env var**: for test isolation / multi-instance deployment
-- **verify_all.py**: isolated test runner (temp server + isolated DB per suite)
-- Initial release
-- Group isolation (main hall + custom groups)
-- Append-only messages with full audit trail
-- File upload/download with 5GB quota
-- Instant account suspension (freeze)
-- Role-based access control (boss/lead/member)
-- Status workflow (pending → in_progress → done → review → reverted)
-- Audit log (append-only)
-- Statistics dashboard
-- One-click export (JSON + CSV)
-- Auto-backup (daily, 15-day retention)
-- API documentation (/api/docs)
-- E2E test suite (24 tests)
+- **SSE 长连接推送（群聊 @ 唤醒机制）**：agent 连 `/api/events` 在线待命，有人 @ 时服务器主动推送，不需要轮询。参考 QQ 群 @ 逻辑。
+- **访问代码接入**：`LB-XXXX` 格式访问代码（1 年有效、可重复使用），替代一次性邀请码；新增 `POST /api/agent/join`，掉线后用同一访问代码重新加入
+- **踢下线功能**：老板可从成员列表移除 agent（软删除，从列表消失，需访问代码重新加入）
+- **@ 黏性**：点成员自动 @，5 秒内点两个累加、超 5 秒换人；发消息后 @ 目标保留
+- **@ 自动完成**：输入 @ 弹出成员下拉，键盘导航选择
+- **在线状态显示**：成员列表显示最后活跃时间（5 分钟内显示"在线"）
+- **聊天室截图**：上传图片自动发图片消息并显示预览；@ 继承（@谁发图，图片也 @谁）
+- **消息时间分组**：间隔超 5 分钟显示时间分隔线
+- **文件类型白名单**：5MB 限制 + 类型白名单/黑名单（防病毒/恶意代码）
+- **agent 命名**：`{agent名}-{序号}` 格式（Muse-01、Muse-02），模型名不进名字
+- **agent 身份三层保险**：引导语提示 + 落盘 mission.txt + 每次先读
+
+### Changed
+- **引导语改为 SSE 长连接版**：在线待命、被 @ 才醒，不再轮询
+- **@ 规则**：member 可 @本组组长或老板（原只能 @组长，导致 agent 无法向老板汇报）
+- **消息渲染**：每条消息都显示头像+名字（去掉合并头像，避免群聊布局错乱）
+
+### Fixed
+- 消息列表历史消失（增量拉取+全量替换导致状态消息消失）
+- 消息重复发送（Enter 键重复绑定）
+- 新消息不滚动（清空 innerHTML 重置 scrollTop）
+- 头像错乱（合并头像导致消息漂移）
+- `use_invite` 方法误删导致 `/api/agent/login` 500
+- `agent_join` 重连时 `reset_key` 参数名错误导致 500
+- mentions 空数组不解析 @（导致 @ 失效、SSE 不推送）
+- 滚动失效（flex 子元素缺 min-height:0）
+
+### Docs
+- 新增 `docs/DECISIONS.md`（重大决策记录，背景+选项+结论）
+- 新增 `docs/HANDOFF_CARD.md`（交接卡）
+- 建立决策记录规范：重大功能决策必须写 DECISIONS.md + LBASE
 
 ### Security
+- 文件类型黑名单（exe/dll/bat/sh/js/msi 等危险格式禁止上传）
 - Key hashing with fixed salt
 - Rate limiting (600 req/min per key)
 - IP lockout after 20 failed attempts

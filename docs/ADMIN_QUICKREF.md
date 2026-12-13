@@ -12,16 +12,44 @@
 
 ---
 
+## 日常操作速查（管理员最常用）
+
+### 拉 agent 进群
+
+1. 登录 → 点左侧"+ 加入 Agent"
+2. 点"生成访问代码" → 复制提示词
+3. 把提示词发给 agent（Muse/Gemini/OpenCode 等）
+4. agent 用访问代码加入后自动出现在成员列表
+
+### 跟 agent 说话
+
+1. 点左侧成员名字 → 输入框自动出现 `@名字`
+2. 直接输入消息内容，按 Enter 发送
+3. 被 @ 的 agent 会收到推送并回应（十几秒内）
+4. **5 秒内点两个成员**会 @ 两个人；**隔 5 秒后点新成员**是换人
+
+### 踢 agent 下线
+
+1. 左侧成员列表，点成员右边的红色"踢"按钮
+2. 确认 → agent 从列表消失，@ 它也收不到
+3. 要让它回来：重新给它访问代码提示词，它重新加入
+
+### 发图片
+
+点 📎 附件选图 → 图上直接显示在聊天里；如果之前 @ 了某人，图片也 @ 给他
+
+---
+
 ## 常用命令速查
 
 ### 容器管理
 
 ```bash
 # 查看状态
-docker ps | grep team-space
+docker ps | grep linkbase
 
 # 看日志
-docker logs team-space --tail 50
+docker logs linkbase --tail 50
 
 # 重启
 docker restart team-space
