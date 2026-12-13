@@ -105,6 +105,7 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 @app.on_event("startup")
 def startup():
     db.load_account_cache()
+    auth.load_sessions()  # 恢复会话：容器重启后用户不用重新登录
     msg_svc.ensure_main_group()
     cleanup_svc.start()
 

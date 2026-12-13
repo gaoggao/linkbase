@@ -118,6 +118,27 @@ class AuthService:
         self._session_lock = threading.Lock()
         self._setup_code = None  # 一次性初始化码（空库时生成）
 
+    def load_sessions(self) -> int:
+        """启动时从 sessions 表恢复未过期的会话（容器重启后用户不用重新登录）。"""
+        now = time.time()
+        rows = self.db.read("SELECT * FROM sessions")
+        count = 0
+        with self._session_lock:
+            for r in rows:
+                try:
+                    exp = time.mktime(time.strptime(r["expires_at"], "%Y-%m-%dT%H:%M:%S+08:00"))
+                except Exception:
+                    continue
+                if exp <= now:
+                    continue
+                self._sessions[r["session_id"]] = {
+                    "account_id": r["account_id"],
+                    "version": r["session_version"],
+                    "expires": exp,
+                }
+                count += 1
+        return count
+
     # ---------- 密钥 / 密码 ----------
     def generate_key(self) -> str:
         return "tk_" + secrets.token_hex(32)
