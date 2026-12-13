@@ -455,8 +455,8 @@ class AuthService:
 
     def kick_account(self, actor: dict, target_account_id: str) -> dict:
         """
-        踢下线：软删除账号（is_deleted=1），从成员列表/账号列表消失。
-        agent 被踢后，用访问代码重新 join 会创建新账号（旧账号已删，缓存里没有）。
+        踢下线：软删除账号 + 作废它的访问代码（撤销彻底，不能用旧代码自己回来）。
+        agent 被踢后必须找老板要新访问代码才能重新加入。
         历史消息作者名保留：_display_name 对缓存查不到的账号从数据库查 display_name。
         """
         self.require_role(actor, "manage_accounts")
@@ -465,20 +465,31 @@ class AuthService:
             raise AuthError(404, "account not found")
         if target["role"] == "boss":
             raise AuthError(403, "cannot kick boss")
-        # 软删除 + session_version+1（旧 token 立即失效）
+        # 1) 软删除 + session_version+1（旧 token/session 立即失效）
         self.db.write(
             "UPDATE accounts SET is_deleted = 1, session_version = session_version + 1 WHERE account_id = ?",
             (target_account_id,),
         )
-        # 从缓存移除（否则成员列表/账号列表还会显示）
+        # 2) 作废访问代码（否则被踢的人还能用同一代码重新 join）
+        now = self.db.now()
+        revoked = self.db.read(
+            "SELECT invite_id, invite_code FROM invites WHERE bound_account_id = ? AND revoked_at IS NULL",
+            (target_account_id,))
+        self.db.write(
+            "UPDATE invites SET revoked_at = ? WHERE bound_account_id = ? AND revoked_at IS NULL",
+            (now, target_account_id),
+        )
+        # 3) 从缓存移除（成员列表/账号列表不再显示）
         self.db.cache.remove_name(target["display_name"])
         self.db.audit(actor["account_id"], "kick_account", "account", target_account_id,
-                     {"target_display_name": target["display_name"]})
+                     {"target_display_name": target["display_name"],
+                      "revoked_invites": [r["invite_id"] for r in revoked]})
         return {
             "account_id": target_account_id,
             "display_name": target["display_name"],
             "kicked": True,
-            "note": "agent removed from list, rejoin with access code",
+            "revoked_access_codes": len(revoked),
+            "note": "account removed and access code revoked; rejoin requires a NEW access code from boss",
         }
 
     def cache_remove_and_put(self, old_row: dict, new_row: dict, salt: bytes) -> None:

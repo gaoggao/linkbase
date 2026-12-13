@@ -171,7 +171,9 @@ CREATE TABLE IF NOT EXISTS invites (
   created_by    TEXT NOT NULL,
   created_at    TEXT NOT NULL,
   expires_at    TEXT NOT NULL,
-  used_at       TEXT
+  used_at       TEXT,
+  bound_account_id TEXT,              -- join 后绑定的账号（踢人时按此作废代码）
+  revoked_at    TEXT                  -- 作废时间（非空=已吊销）
 );
 CREATE INDEX IF NOT EXISTS idx_invites_code ON invites(invite_code);
 CREATE INDEX IF NOT EXISTS idx_invites_expires ON invites(expires_at);
@@ -292,6 +294,13 @@ class Database:
         if "password_hash" not in cols:
             self.conn.execute("ALTER TABLE accounts ADD COLUMN password_hash TEXT")
         # key_hash 现在允许为空（人登录用密码），旧库已是 TEXT，无需改
+
+        # invites 表：补 bound_account_id / revoked_at（踢人时作废访问代码用）
+        icols = {r["name"] for r in self.conn.execute("PRAGMA table_info(invites)").fetchall()}
+        if "bound_account_id" not in icols:
+            self.conn.execute("ALTER TABLE invites ADD COLUMN bound_account_id TEXT")
+        if "revoked_at" not in icols:
+            self.conn.execute("ALTER TABLE invites ADD COLUMN revoked_at TEXT")
 
     # ---------- 基础 ----------
     def now(self) -> str:
