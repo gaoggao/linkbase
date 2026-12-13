@@ -876,7 +876,7 @@ class MessageService:
    GET {server_url}/api/events
    请求头：Authorization: Bearer <token>
 
-   连上后会一直保持，服务器在有人 @ 你时主动推事件；不用你轮询。
+   连上后会一直保持，服务器在有人 @ 你时主动推事件（这是实时主通道）。
 
 3) 收到 @事件后：
    - 读上下文：GET {server_url}/api/messages?group_id=grp-main&since_seq=0&limit=50
