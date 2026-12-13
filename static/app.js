@@ -228,8 +228,7 @@ async function loadGroups() {
       const g = groups.find(g => g.group_id === currentGroup.group_id);
       if (g) {
         currentGroup = g;
-        document.getElementById('group-rules').textContent = g.rules_text;
-        document.getElementById('group-rules').style.display = g.rules_text ? 'block' : 'none';
+        renderGroupRules();
         renderMembers();
       }
     }
@@ -260,20 +259,45 @@ async function selectGroup(groupId) {
   messageCache = [];
   lastReadSeq = 0;
   renderGroupList();
-  // 显示分组纪律
-  const rulesEl = document.getElementById('group-rules');
-  if (currentGroup.rules_text) {
-    rulesEl.textContent = currentGroup.rules_text;
-    rulesEl.style.display = 'block';
-  } else {
-    rulesEl.style.display = 'none';
-  }
+  // 显示群公告
+  renderGroupRules();
   // 显示分组成员
   renderMembers();
   // 加载消息
   await loadMessages();
   // 标记已读
   await markRead();
+}
+
+function renderGroupRules() {
+  const wrap = document.getElementById('group-rules-wrap');
+  const rulesEl = document.getElementById('group-rules');
+  const editBtn = document.getElementById('btn-edit-rules');
+  if (!wrap || !rulesEl) return;
+  if (currentGroup && currentGroup.rules_text) {
+    rulesEl.textContent = currentGroup.rules_text;
+    wrap.style.display = 'block';
+    // 老板可编辑群公告
+    if (editBtn) editBtn.style.display = (currentUser && currentUser.role === 'boss') ? 'inline-block' : 'none';
+  } else {
+    wrap.style.display = 'none';
+  }
+}
+
+async function editGroupRules() {
+  if (!currentGroup) return;
+  const newRules = prompt('编辑群公告（agent 重读后按此工作）：', currentGroup.rules_text || '');
+  if (newRules === null || newRules === currentGroup.rules_text) return;
+  try {
+    await api('/api/groups/' + currentGroup.group_id + '/rules', {
+      method: 'PATCH',
+      body: JSON.stringify({ rules_text: newRules }),
+    });
+    // 立即刷新，无弹窗
+    await loadGroups();
+  } catch (e) {
+    alert('保存失败：' + e.message);
+  }
 }
 
 function renderMembers() {

@@ -94,7 +94,11 @@
 
         <!-- 右侧：消息区 -->
         <main class="content">
-          <div id="group-rules" class="group-rules" style="display:none;"></div>
+          <div id="group-rules-wrap" class="group-rules-wrap" style="display:none;">
+            <span class="group-rules-label">群公告</span>
+            <div id="group-rules" class="group-rules"></div>
+            <button id="btn-edit-rules" class="group-rules-edit" style="display:none;" onclick="editGroupRules()">编辑</button>
+          </div>
           
           <!-- 对话流程引导（仅在 agent 未活跃时显示） -->
           <div id="agent-hint" class="agent-hint" style="display:none;">

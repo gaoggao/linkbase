@@ -301,6 +301,30 @@ async def create_group(request: Request):
     return json_ok(result, 201)
 
 
+@app.patch("/api/groups/{group_id}/rules")
+async def update_group_rules(request: Request, group_id: str):
+    """老板修改群公告（群规），agent 重读即生效。"""
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.update_group_rules(actor, group_id, body.get("rules_text", ""))
+    return json_ok(result)
+
+
+@app.get("/api/groups/{group_id}/announcement")
+async def get_announcement(group_id: str, request: Request):
+    """读群公告（agent 加入后必须先读）。无鉴权限制：加入时就能读。"""
+    try:
+        actor = get_actor(request)
+    except AuthError:
+        actor = None
+    if actor:
+        msg_svc._check_group_visible(actor, group_id)
+    row = db.read_one("SELECT group_id, name, rules_text FROM groups WHERE group_id = ? AND is_deleted = 0", (group_id,))
+    if not row:
+        raise AuthError(404, "group not found")
+    return {"group_id": row["group_id"], "name": row["name"], "rules_text": row["rules_text"]}
+
+
 # ---------- 消息 ----------
 @app.get("/api/messages")
 async def list_messages(request: Request):
