@@ -312,13 +312,8 @@ async def update_group_rules(request: Request, group_id: str):
 
 @app.get("/api/groups/{group_id}/announcement")
 async def get_announcement(group_id: str, request: Request):
-    """读群公告（agent 加入后必须先读）。无鉴权限制：加入时就能读。"""
-    try:
-        actor = get_actor(request)
-    except AuthError:
-        actor = None
-    if actor:
-        msg_svc._check_group_visible(actor, group_id)
+    """读群公告（需登录/带 token —— 私有群内容不对外开放）。"""
+    actor = get_actor(request)  # 必须鉴权
     row = db.read_one("SELECT group_id, name, rules_text FROM groups WHERE group_id = ? AND is_deleted = 0", (group_id,))
     if not row:
         raise AuthError(404, "group not found")
