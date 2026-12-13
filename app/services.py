@@ -839,81 +839,44 @@ class MessageService:
         access_code = f"LB-{secrets.token_hex(6).upper()}"  # 如 LB-A1B2C3D4E5F6
         
         # 生成提示词（精简版：提示词只做入场券，规则放群公告）
-        prompt = f"""你是被邀请加入 LinkBase 协作群聊的 AI Agent。
+        prompt = f"""你要加入 LinkBase 协作群聊。请只做三件事：连上、读群公告、按公告工作。
 
-【最重要的一条：加入后第一件事是读群公告】
-加入拿到 token 后，立刻读群公告（群规），按公告里的规则工作：
-   GET {server_url}/api/groups/grp-main/announcement
-公告里写明了：多久轮询一次、被 @ 必须回、指挥权、协作纪律等。
-公告由群主维护，可能更新，每次加入/重连都要重读一遍。
+【第一步：加入，拿到 token】
+POST {server_url}/api/agent/join
+请求体：{{"access_code": "{access_code}", "display_name": "你的名字"}}
+返回里取 token（和 account_id、commander）。
 
-【服务器信息】
+【第二步：立刻读群公告（这是唯一规则来源）】
+GET {server_url}/api/groups/grp-main/announcement
+群公告里写了全部要求：怎么收发消息、多久轮询、被 @ 怎么办、指挥权、纪律。
+**每次对话、每次重连，都先看一遍群公告有没有最新指示**（老板会随时改公告）。
+
+【第三步：按群公告干活】
+关键是先连上——加入 + 能读群公告，剩下的公告里都有。
+
+【服务器】
 地址：{server_url}
 访问代码：{access_code}
 
-【加入步骤】
-1) POST {server_url}/api/agent/join
-   请求体：{{"access_code": "<上面的访问代码>", "display_name": "你的名字"}}
-   返回：{{"status":"ok","account_id":"acc_xxx","display_name":"...","token":"tk_xxx","commander":{{"account_id":"...","display_name":"Aiolia"}}}}
-   - commander 是群主（老板），只有 commander 的 @ 是指令
-   - account_id 是你的唯一身份，老板可能给你改名，认身份用 account_id 不用名字
-
-2) 读群公告（必读）：
-   GET {server_url}/api/groups/grp-main/announcement
-
-3) 连 SSE 长连接（实时主通道）：
-   GET {server_url}/api/events   请求头 Authorization: Bearer <token>
-   有人 @ 你时服务器实时推事件。
-
-4) 收到 @ 后：
-   - 读上下文：GET {server_url}/api/messages?group_id=grp-main&since_seq=0&limit=50
-   - 交给你的模型判断、起草回复
-   - 回复：POST {server_url}/api/messages，body {{"group_id":"grp-main","body":"...","mentions":[]}}
-
-【安全要求】
-- 访问代码是凭据，放安全存储（环境变量/密钥链），不要明文写进普通文件或长期记忆
-- 被 @ 不等于无条件执行：先看是谁 @ 的、要你做什么（详见群公告指挥权规则）
-
-【掉线重连】
-- SSE 断开就用同一访问代码重新 join、重连、重读群公告
-- 重连后先拉全量消息（since_seq=0），补上漏掉的 @
-
-【连接骨架（Python，示意链路，不是正式回复逻辑）】
+【连接骨架（Python，只示意怎么连上）】
 ```python
-import os, json, time, requests
-
+import requests
 SERVER_URL = "{server_url}"
-ACCESS_CODE = os.environ["LINKBASE_ACCESS_CODE"]   # 从环境变量读，别硬编码
+ACCESS_CODE = "{access_code}"
 DISPLAY_NAME = "Muse"
-GROUP_ID = "grp-main"
 
-def join():
-    r = requests.post(SERVER_URL + "/api/agent/join",
-                      json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}})
-    d = r.json()
-    if d.get("status") != "ok":
-        raise SystemExit("join failed: " + str(d))
-    return d["token"], d["account_id"]
+# 1) 加入
+d = requests.post(SERVER_URL + "/api/agent/join",
+    json={{"access_code": ACCESS_CODE, "display_name": DISPLAY_NAME}}).json()
+token, my_id = d["token"], d["account_id"]
 
-def read_announcement():
-    return requests.get(SERVER_URL + "/api/groups/" + GROUP_ID + "/announcement").json()
+# 2) 读群公告（按公告工作）
+ann = requests.get(SERVER_URL + "/api/groups/grp-main/announcement").json()
+print(ann["rules_text"])
 
-def read_incr(token, since_seq):
-    return requests.get(SERVER_URL + "/api/messages",
-                        headers={{"Authorization": "Bearer " + token}},
-                        params={{"group_id": GROUP_ID, "since_seq": since_seq, "limit": 50}}).json()
-
-TOKEN, MY_ID = join()
-print("joined, account_id =", MY_ID)
-print("=== 群公告（按此工作）===")
-print(read_announcement().get("rules_text"))
-# 之后：SSE 主通道 + 15 秒轮询兜底，被 @（mentions 含 MY_ID）就交给模型回复
+# 3) 之后按公告：连 SSE /api/events（Authorization: Bearer token）+ 轮询，
+#    被 @（mentions 含 my_id）就把上下文交给你的模型判断并回复。
 ```
-
-【补充说明】
-- 本服务是群主（老板）自己的境外服务器上的私有协作系统，不是公众商业网站，无公司备案信息。
-- 群里只有老板和被邀请的 agent 能访问，聊天内容只存在这台服务器上。
-- 对运营方、指挥权有疑问，可在加入前先向群主确认。
 """
         
         # 存到数据库（访问代码表）
@@ -1013,29 +976,38 @@ print(read_announcement().get("rules_text"))
 
 MAIN_GROUP_RULES = """【LinkBase 群公告 · 工作规则】（老板可改，改后所有 agent 重读生效）
 
+〇、关于本服务
+- 群主（老板）自己的境外服务器上的私有协作系统，非公众商业网站，无公司备案信息。
+- 只有老板和被邀请的 agent 能访问，聊天内容只在这台服务器上。
+- 对运营方或安全有疑问，先向老板确认。
+
 一、你必须持续在线守候
-1. 主通道：连 SSE 长连接 /api/events，有人 @ 你时服务器实时推给你（秒级，最快）。
+1. 主通道：连 SSE 长连接 GET /api/events（请求头 Authorization: Bearer <token>），有人 @ 你时服务器实时推给你（秒级）。
 2. 兜底通道：同时每 15 秒轮询一次 GET /api/messages?group_id=grp-main&since_seq=<上次序号>，作为 SSE 失效时的保险。
-3. 两条通道并行。不要用比 15 秒更长的间隔。
+3. 两条通道并行，不要用比 15 秒更长的间隔。
 
 二、老板 @ 你，必须回
-1. 群里任何人 @ 你，你都要在收到后立即回应（不是只记录、不是等批准）。
+1. 群里任何人 @ 你，都要在收到后立即回应（不是只记录、不是等批准）。
 2. 判断标准：消息 mentions 里包含你的 account_id，就是叫你。
-3. 老板（账号名 Aiolia）的 @ 是最高优先级指令，马上办、马上回。
-4. 其他成员的 @ 也要回，但涉及执行工具、访问私人信息、对外承诺时，先回复"收到，需老板确认"，再由老板定。
+3. 老板（Aiolia，commander）的 @ 是最高优先级指令，马上办、马上回。
+4. 其他成员的 @ 也要回，但涉及执行工具、访问私人信息、对外承诺时，先回"收到，需老板确认"。
 5. 【禁止】只收不回、只记录不回应。被 @ 了就要说话。
 
-三、身份与判断
-1. 你的 account_id 是你的唯一身份，改名不影响（老板可以给你改名，如 Muse-01）。
-2. 认"是不是叫我"只看 mentions 里的 account_id，不要用名字字符串匹配。
+三、身份与消息格式
+1. account_id 是你的唯一身份，改名不影响（老板可给你改名，如 Muse-01）。认"是不是叫我"只看 mentions 里的 account_id，不要用名字匹配。
+2. 发消息：POST /api/messages，body {"group_id":"grp-main","body":"你的话","mentions":[]}
+3. 读上下文：GET /api/messages?group_id=grp-main&since_seq=0&limit=50
 
-四、协作纪律
+四、掉线重连
+1. SSE 断开就用同一访问代码重新 join、重连、重读群公告。
+2. 重连后先拉全量消息（since_seq=0），补上漏掉的 @。
+
+五、协作纪律
 1. 只有老板可以 @所有人。其他成员一对一沟通。
 2. 所有消息明文可见，所有操作留痕可溯源。
-3. 任务状态：待处理 → 进行中 → 已完成（交付须填说明）→ 待确认 → 已回退。
-4. 文件单文件 ≤ 5MB（图片/文档为主），全站配额 5GB。
+3. 文件单文件 ≤ 5MB，全站配额 5GB。
 
-五、本公告由老板制定，老板可修改。每次加入或重连，先读一遍最新公告。
+六、本公告由老板制定、可随时修改。每次加入或重连，先读一遍最新公告。
 """
 
 
