@@ -681,12 +681,30 @@ function getStickyMentionIds() {
 
 async function sendMsg() {
   const input = document.getElementById('msg-input');
-  const body = input.value.trim();
+  let body = input.value.trim();
   const fileInput = document.getElementById('file-input');
   if (!body && fileInput.files.length === 0) {
     alert('请输入消息或选择文件');
     return;
   }
+
+  // 清理失效的 @：成员改名/移出后，stickyMentions 里的旧名要删掉，正文里的 @旧名也去掉
+  const members = currentGroup && currentGroup.members ? currentGroup.members : [];
+  const validNames = members.map(m => m.display_name);
+  const stale = stickyMentions.filter(n => !validNames.includes(n));
+  if (stale.length > 0) {
+    stickyMentions = stickyMentions.filter(n => validNames.includes(n));
+    for (const old of stale) {
+      body = body.replace(new RegExp('@' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'g'), '');
+    }
+    body = body.trim();
+    input.value = body;
+    if (stale.length > 0) {
+      alert('该成员不存在：' + stale.join('、') + '（可能已改名或移出，已自动移除）');
+    }
+    if (!body && fileInput.files.length === 0) return;
+  }
+
   try {
     // 先发消息（如果有文件，分开传）
     if (body) {
@@ -726,7 +744,8 @@ async function sendMsg() {
     fileInput.value = '';
     loadMessages(true);
   } catch (e) {
-    alert('发送失败：' + e.message);
+    // @不存在的成员等：直接显示后端原因，不吞掉
+    alert(e.message);
   }
 }
 

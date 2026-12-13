@@ -217,8 +217,10 @@ class MessageService:
         raise AuthError(403, "group not visible to you")
 
     def _parse_mentions(self, body: str) -> list:
-        """从正文解析 @display_name → account_id 列表。"""
+        """从正文解析 @display_name → account_id 列表。
+        名字不存在 → 直接拒绝（提示该成员不存在），避免 @ 到不存在的成员产生困惑。"""
         found = []
+        missing = []
         for m in MENTION_RE.finditer(body):
             name = m.group(1)
             if name in ("all", "所有人", "全体"):
@@ -227,6 +229,11 @@ class MessageService:
             acc = self.db.cache.get_by_name(name)
             if acc:
                 found.append(acc["account_id"])
+            else:
+                missing.append(name)
+        # 有不存在的名字 → 拒绝发送
+        if missing:
+            raise AuthError(400, "该成员不存在：" + "、".join(dict.fromkeys(missing)))
         # 去重保序
         seen = set()
         out = []
