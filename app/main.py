@@ -582,6 +582,15 @@ async def rename_account(request: Request, account_id: str):
     return json_ok(result)
 
 
+@app.patch("/api/accounts/{account_id}/role")
+async def set_role(request: Request, account_id: str):
+    """改角色（老板可设/取消组长）。"""
+    actor = get_actor(request)
+    body = await request.json()
+    result = auth.set_role(actor, account_id, body.get("role", ""))
+    return json_ok(result)
+
+
 @app.patch("/api/accounts/{account_id}/state")
 async def set_state(request: Request, account_id: str):
     actor = get_actor(request)

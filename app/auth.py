@@ -342,6 +342,24 @@ class AuthService:
             "note": "key shown once, store it securely",
         }
 
+    def set_role(self, actor: dict, target_account_id: str, new_role: str) -> dict:
+        """改角色（老板可设/取消组长）：boss 不能改，member↔lead。"""
+        self.require_role(actor, "manage_accounts")
+        if new_role not in ("lead", "member"):
+            raise AuthError(400, "role must be lead or member")
+        target = self.db.cache.get_by_id(target_account_id)
+        if not target:
+            raise AuthError(404, "account not found")
+        if target["role"] == "boss":
+            raise AuthError(403, "cannot change boss role")
+        self.db.write("UPDATE accounts SET role = ? WHERE account_id = ?",
+                     (new_role, target_account_id))
+        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
+        self.cache_remove_and_put(target, updated, b"")
+        self.db.audit(actor["account_id"], "set_role", "account", target_account_id,
+                     {"display_name": target["display_name"], "old_role": target["role"], "new_role": new_role})
+        return {"account_id": target_account_id, "display_name": target["display_name"], "role": new_role}
+
     def rename_account(self, actor: dict, target_account_id: str, new_name: str) -> dict:
         """
         改名：改 display_name（老板看清、区分不同 agent）。

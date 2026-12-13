@@ -383,9 +383,25 @@ function showMemberActions(m) {
     tip.textContent = '这是老板账号（你自己），不能改名或踢下线。';
     body.appendChild(tip);
   } else {
-    body.appendChild(mkBtn('@ 跟他说话', '#4a90e2', () => clickMember(m.display_name)));
-    body.appendChild(mkBtn('改名（区分不同 agent）', '#7b8a9a', () => renameAccount(m.account_id, m.display_name)));
-    body.appendChild(mkBtn('踢下线', '#e74c3c', () => kickAccount(m.account_id, m.display_name)));
+    // 照 QQ 群成员菜单：@TA / 修改群名片(改名) / 设为管理员(组长) / 禁言 / 移出群聊(踢下线)
+    body.appendChild(mkBtn('@TA（发消息）', '#4a90e2', () => clickMember(m.display_name)));
+    body.appendChild(mkBtn('修改群名片（改名）', '#7b8a9a', () => renameAccount(m.account_id, m.display_name)));
+
+    // 设为管理员 / 取消管理员（组长）
+    if (m.role === 'lead') {
+      body.appendChild(mkBtn('取消管理员（设为组员）', '#f39c12', () => setMemberRole(m.account_id, m.display_name, 'member')));
+    } else {
+      body.appendChild(mkBtn('设为管理员（组长）', '#f39c12', () => setMemberRole(m.account_id, m.display_name, 'lead')));
+    }
+
+    // 禁言（readonly 状态）
+    if (m.state === 'readonly') {
+      body.appendChild(mkBtn('解除禁言', '#27ae60', () => setMemberState(m.account_id, m.display_name, 'active')));
+    } else {
+      body.appendChild(mkBtn('禁言', '#e67e22', () => setMemberState(m.account_id, m.display_name, 'readonly')));
+    }
+
+    body.appendChild(mkBtn('移出群聊（踢下线）', '#e74c3c', () => kickAccount(m.account_id, m.display_name)));
   }
 
   box.appendChild(body);
@@ -1159,6 +1175,34 @@ async function resetAccountKey(accountId, displayName) {
 
   } catch (e) {
     alert('重置失败：' + e.message);
+  }
+}
+
+// 禁言/解除禁言（state）
+async function setMemberState(accountId, displayName, newState) {
+  try {
+    await api('/api/accounts/' + accountId + '/state', {
+      method: 'PATCH',
+      body: JSON.stringify({ state: newState })
+    });
+    alert(displayName + ' 已' + (newState === 'readonly' ? '禁言' : '解除禁言'));
+    loadGroups();
+  } catch (e) {
+    alert('操作失败：' + e.message);
+  }
+}
+
+// 设为组长/取消组长（role）
+async function setMemberRole(accountId, displayName, newRole) {
+  try {
+    await api('/api/accounts/' + accountId + '/role', {
+      method: 'PATCH',
+      body: JSON.stringify({ role: newRole })
+    });
+    alert(displayName + ' 已设为' + (newRole === 'lead' ? '组长' : '组员'));
+    loadGroups();
+  } catch (e) {
+    alert('操作失败：' + e.message);
   }
 }
 
