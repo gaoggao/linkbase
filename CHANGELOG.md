@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **文件类型白名单**：5MB 限制 + 类型白名单/黑名单（防病毒/恶意代码）
 - **agent 命名**：`{agent名}-{序号}` 格式（Muse-01、Muse-02），模型名不进名字
 - **agent 身份三层保险**：引导语提示 + 落盘 mission.txt + 每次先读
+- **agent 改名**：老板可给成员改名（区分两个 Muse，如 Muse-01/Muse-02），account_id 不变；后台显示账号ID
 
 ### Changed
 - **引导语改为 SSE 长连接版**：在线待命、被 @ 才醒，不再轮询

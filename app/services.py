@@ -243,6 +243,9 @@ class MessageService:
         has_all = "@all" in mentions
         others = [m for m in mentions if m != "@all"]
 
+        # @自己不算「@别人」，先排除（避免 member @ 自己时被下面规则误拦）
+        others = [m for m in others if m != actor["account_id"]]
+
         # @all 只有 boss
         if has_all and actor["role"] != "boss":
             raise AuthError(403, "only boss can @all")

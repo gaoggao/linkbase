@@ -6,6 +6,28 @@
 
 ---
 
+## 2026-12-13（agent 改名功能 + 后台显示账号ID）
+
+### 改了什么
+- 后端 `auth.rename_account`：改 display_name（老板可改名区分两个 Muse），account_id 不变，组内唯一校验
+- API `PATCH /api/accounts/{id}/rename`
+- 前端：成员列表加"改"按钮、账号后台加"改名"按钮、后台新增"账号ID"列
+- 修复：member @ 自己会被 403 误拦（@自己不算 @别人）
+
+### 为什么改
+用户需要给 Muse 改名（两个 Muse 会重名），且要能确认"名字是名字、代码身份是 ID"。@ 解析原本就走 account_id（正确），但缺改名入口。
+
+### 怎么验证
+test_rename.py：改名后 account_id 不变（True），@ 新名解析到同一 ID。commit 7a02b9b。
+
+### 影响范围
+改名功能。@ 机制不变（一直走 account_id）。
+
+### 遗留
+自动命名 {agent名}-{序号} 未做（join 时仍 agent 自报名字）；model 字段实时上报未做。
+
+---
+
 ## 2026-12-13（引导语三层身份保险落地）
 
 ### 改了什么
