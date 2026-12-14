@@ -71,8 +71,200 @@ function formatTime(isoStr) {
 }
 
 function highlightMentions(body) {
-  // 把 @名字 高亮
-  return escapeHtml(body).replace(/@([A-Za-z0-9_\u4e00-\u9fa5\-]+)/g, '<span class="message-mentions">@$1</span>');
+  return renderMessageMarkdown(body);
+}
+
+function renderMessageMarkdown(body) {
+  if (!body) return '';
+  const text = String(body).replace(/\r\n/g, '\n');
+
+  const codeBlocks = [];
+  const inlineCodes = [];
+  const linkTokens = [];
+
+  // 1. 提取围栏代码块 ```...```
+  const linesRaw = text.split('\n');
+  const linesStage1 = [];
+  let inCode = false;
+  let codeLang = '';
+  let codeBuf = [];
+  for (let i = 0; i < linesRaw.length; i++) {
+    const ln = linesRaw[i];
+    if (!inCode) {
+      const mOpen = ln.match(/^\s*```([A-Za-z0-9_-]*)\s*$/);
+      if (mOpen) {
+        inCode = true;
+        codeLang = mOpen[1] || '';
+        codeBuf = [];
+        continue;
+      }
+      linesStage1.push(ln);
+    } else {
+      if (/^\s*```\s*$/.test(ln)) {
+        const idx = codeBlocks.length;
+        const langHtml = codeLang ? ('<div class="md-code-lang">' + escapeHtml(codeLang) + '</div>') : '';
+        codeBlocks.push('<pre class="md-pre">' + langHtml + '<code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>');
+        linesStage1.push('\x01LBCODEBLOCK_' + idx + '\x01');
+        inCode = false;
+        codeLang = '';
+        codeBuf = [];
+      } else {
+        codeBuf.push(ln);
+      }
+    }
+  }
+  if (inCode) {
+    const idx = codeBlocks.length;
+    codeBlocks.push('<pre class="md-pre"><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>');
+    linesStage1.push('\x01LBCODEBLOCK_' + idx + '\x01');
+  }
+
+  function formatInline(str) {
+    let s = String(str || '');
+    // 行内代码 `...`
+    s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = inlineCodes.length;
+      inlineCodes.push('<code class="md-code">' + escapeHtml(code) + '</code>');
+      return '\x01LBINLINE_' + idx + '\x01';
+    });
+    // Markdown 链接 [文本](https://...)
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      const idx = linkTokens.length;
+      linkTokens.push('<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(label) + '</a>');
+      return '\x01LBLINK_' + idx + '\x01';
+    });
+    // 裸 URL 自动可点击
+    s = s.replace(/(^|[\s(（])(https?:\/\/[^\s<>"'）)\]]+)/g, (m, pre, url) => {
+      const idx = linkTokens.length;
+      linkTokens.push('<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(url) + '</a>');
+      return pre + '\x01LBLINK_' + idx + '\x01';
+    });
+
+    s = escapeHtml(s);
+    // 加粗 **...** 与斜体 *...*
+    s = s.replace(/\*\*([^\n*][\s\S]*?[^\n*]?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\*([^\s*][^\n*]*?)\*/g, '<em>$1</em>');
+    // 高亮 @名字
+    s = s.replace(/@([A-Za-z0-9_\u4e00-\u9fa5\-]+)/g, '<span class="message-mentions">@$1</span>');
+    // 高亮中文方括号小节标【...】（排除代码块内部，代码块已先提取）
+    s = s.replace(/【([^】\n]{1,24})】/g, '<span class="md-tag">【$1】</span>');
+    return s;
+  }
+
+  function restoreTokens(html) {
+    return html
+      .replace(/\x01LBLINK_(\d+)\x01/g, (_, i) => linkTokens[Number(i)] || '')
+      .replace(/\x01LBINLINE_(\d+)\x01/g, (_, i) => inlineCodes[Number(i)] || '')
+      .replace(/\x01LBCODEBLOCK_(\d+)\x01/g, (_, i) => codeBlocks[Number(i)] || '');
+  }
+
+  // 2. 块级排版：标题、分隔线、引用、表格、列表、段落
+  const out = [];
+  let i = 0;
+  while (i < linesStage1.length) {
+    const ln = linesStage1[i];
+    const trim = ln.trim();
+
+    if (!trim) {
+      i++;
+      continue;
+    }
+
+    if (/^\x01LBCODEBLOCK_\d+\x01$/.test(trim)) {
+      out.push(trim);
+      i++;
+      continue;
+    }
+
+    const mHead = ln.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (mHead) {
+      const lvl = Math.min(mHead[1].length + 2, 6);
+      out.push('<h' + lvl + ' class="md-h md-h' + mHead[1].length + '">' + formatInline(mHead[2]) + '</h' + lvl + '>');
+      i++;
+      continue;
+    }
+
+    if (/^\s*([-*_])\1{2,}\s*$/.test(ln)) {
+      out.push('<hr class="md-hr">');
+      i++;
+      continue;
+    }
+
+    // Markdown 表格
+    if (trim.includes('|') && i + 1 < linesStage1.length && /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(linesStage1[i + 1])) {
+      const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      const headers = splitRow(ln);
+      i += 2;
+      const rows = [];
+      while (i < linesStage1.length && linesStage1[i].trim() && linesStage1[i].includes('|') && !/^\x01LBCODEBLOCK_\d+\x01$/.test(linesStage1[i].trim())) {
+        rows.push(splitRow(linesStage1[i]));
+        i++;
+      }
+      let thHtml = '<thead><tr>' + headers.map(h => '<th>' + formatInline(h) + '</th>').join('') + '</tr></thead>';
+      let tbHtml = '<tbody>' + rows.map(r => '<tr>' + headers.map((_, ci) => '<td>' + formatInline(r[ci] || '') + '</td>').join('') + '</tr>').join('') + '</tbody>';
+      out.push('<div class="md-table-wrap"><table class="md-table">' + thHtml + tbHtml + '</table></div>');
+      continue;
+    }
+
+    // 引用块 >
+    if (/^\s*>\s?/.test(ln)) {
+      const qLines = [];
+      while (i < linesStage1.length && /^\s*>\s?/.test(linesStage1[i])) {
+        qLines.push(formatInline(linesStage1[i].replace(/^\s*>\s?/, '')));
+        i++;
+      }
+      out.push('<blockquote class="md-quote">' + qLines.join('<br>') + '</blockquote>');
+      continue;
+    }
+
+    // 无序列表 - / * / •
+    if (/^\s*[-*•]\s+/.test(ln)) {
+      const items = [];
+      while (i < linesStage1.length && /^\s*[-*•]\s+/.test(linesStage1[i])) {
+        items.push('<li>' + formatInline(linesStage1[i].replace(/^\s*[-*•]\s+/, '')) + '</li>');
+        i++;
+      }
+      out.push('<ul class="md-list">' + items.join('') + '</ul>');
+      continue;
+    }
+
+    // 有序列表 1. 2.
+    if (/^\s*\d+[.、]\s+/.test(ln)) {
+      const items = [];
+      while (i < linesStage1.length && /^\s*\d+[.、]\s+/.test(linesStage1[i])) {
+        items.push('<li>' + formatInline(linesStage1[i].replace(/^\s*\d+[.、]\s+/, '')) + '</li>');
+        i++;
+      }
+      out.push('<ol class="md-list">' + items.join('') + '</ol>');
+      continue;
+    }
+
+    // 普通段落（保留单行换行）
+    const pLines = [];
+    while (
+      i < linesStage1.length &&
+      linesStage1[i].trim() &&
+      !/^\s*(#{1,4})\s+/.test(linesStage1[i]) &&
+      !/^\s*([-*_])\1{2,}\s*$/.test(linesStage1[i]) &&
+      !/^\s*>\s?/.test(linesStage1[i]) &&
+      !/^\s*[-*•]\s+/.test(linesStage1[i]) &&
+      !/^\s*\d+[.、]\s+/.test(linesStage1[i]) &&
+      !/^\x01LBCODEBLOCK_\d+\x01$/.test(linesStage1[i].trim())
+    ) {
+      if (
+        linesStage1[i].includes('|') &&
+        i + 1 < linesStage1.length &&
+        /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(linesStage1[i + 1])
+      ) {
+        break;
+      }
+      pLines.push(formatInline(linesStage1[i]));
+      i++;
+    }
+    out.push('<p class="md-p">' + pLines.join('<br>') + '</p>');
+  }
+
+  return restoreTokens(out.join(''));
 }
 
 // ---------- 视图切换 ----------
