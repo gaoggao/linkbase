@@ -635,6 +635,19 @@ def make_handler(
                                 store.save_login(m_ck.group(1))
                 self.send_header(k, v)
 
+            # 若浏览器本身已记住登录 Cookie（未经过 /api/login），任意 200 接口顺带捕获 team_session 供托盘提醒与下次免登用
+            if status == 200 and not store.get_cookie() and "team_session=" in raw_cookie:
+                m_existing = re.search(r"team_session=[^;\s]+", raw_cookie)
+                if m_existing:
+                    acc_id, acc_name = "", ""
+                    if self.path.startswith("/api/me"):
+                        try:
+                            acc = (json.loads(raw.decode("utf-8")) or {}).get("account") or {}
+                            acc_id, acc_name = acc.get("account_id", ""), acc.get("display_name", "")
+                        except Exception:
+                            pass
+                    store.save_login(m_existing.group(0), acc_id, acc_name)
+
             # 本机免登补种 Cookie 到新打开的桌面浏览器上下文
             if status == 200 and used_saved_cookie and not sent_cookie and self.path.startswith("/api/me"):
                 self.send_header("Set-Cookie", f"{saved_cookie}; Path=/; HttpOnly; SameSite=Lax")
