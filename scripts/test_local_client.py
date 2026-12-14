@@ -23,6 +23,7 @@ class MockLinkBaseState:
         self.lock = threading.Lock()
         self.seq = 0
         self.messages: list[dict] = []
+        self.status_history: list[tuple[str, str]] = []
         self.sse_queues: dict[str, queue.Queue] = {}
         self.token = "tk_test_agent_0001"
         self.agent_id = "acc_agent_0001"
@@ -120,6 +121,20 @@ def make_handler(state: MockLinkBaseState):
 
             self._send_json(404, {"error": "not found"})
 
+        def do_PATCH(self):
+            if self.path.startswith("/api/messages/") and self.path.endswith("/status"):
+                msg_id = self.path.split("/")[3]
+                body = self._read_json()
+                new_status = body.get("status", "")
+                with state.lock:
+                    state.status_history.append((msg_id, new_status))
+                    for m in state.messages:
+                        if m["msg_id"] == msg_id:
+                            m["status"] = new_status
+                self._send_json(200, {"status": "ok", "msg_id": msg_id, "new_status": new_status})
+                return
+            self._send_json(404, {"error": "not found"})
+
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path == "/api/me":
@@ -190,6 +205,20 @@ def make_handler(state: MockLinkBaseState):
                             state.sse_queues.pop(state.agent_id, None)
                 return
 
+            self._send_json(404, {"error": "not found"})
+
+        def do_PATCH(self):
+            if self.path.startswith("/api/messages/") and self.path.endswith("/status"):
+                msg_id = self.path.split("/")[3]
+                body = self._read_json()
+                new_status = body.get("status", "")
+                with state.lock:
+                    state.status_history.append((msg_id, new_status))
+                    for m in state.messages:
+                        if m["msg_id"] == msg_id:
+                            m["status"] = new_status
+                self._send_json(200, {"status": "ok", "msg_id": msg_id, "new_status": new_status})
+                return
             self._send_json(404, {"error": "not found"})
 
     return Handler
@@ -343,6 +372,50 @@ def main() -> None:
             assert "1v1 私聊" in got_dm[0]["body"]
             c3.stop()
             print("PASS 3: 多分组 + 1v1 私聊跨群监听 + 原位隔离回复 + 按组会话存储验证通过")
+
+            # 4) 测试长效「收到先回执，再思考」机制（0s 标 in_progress，超时自动回「收到，正在思考处理中」，完成后标 done）
+            t3.join(timeout=2.0)
+            c4 = LinkBaseClient(
+                server=base,
+                token=token,
+                account_id=acc_id,
+                display_name="TestAgent",
+                group_id="grp-main",
+                commander=joined["commander"],
+                state_path=state_path,
+                adapter=CommandAdapter(
+                    f'"{sys.executable}" -c "import time; time.sleep(0.55); print(\'SLOW_OK\')"'
+                ),
+                no_notify=True,
+                instant_ack_seconds=0.15,
+            )
+            t4 = threading.Thread(target=c4.run, daemon=True)
+            t4.start()
+            time.sleep(0.6)
+            m_slow = state.post_message(
+                state.boss_id,
+                state.boss_name,
+                "@TestAgent 复杂任务请深思考",
+                mentions=[acc_id],
+            )
+            deadline = time.time() + 5.0
+            slow_replies = []
+            while time.time() < deadline:
+                with state.lock:
+                    slow_replies = [
+                        m for m in state.messages
+                        if m["author_id"] == acc_id and m.get("reply_to") == m_slow["msg_id"]
+                    ]
+                    done_hist = [st for mid, st in state.status_history if mid == m_slow["msg_id"]]
+                if len(slow_replies) >= 2 and "done" in done_hist:
+                    break
+                time.sleep(0.05)
+            c4.stop()
+            assert len(slow_replies) == 2, f"expected ack + final reply, got {slow_replies}"
+            assert "收到，正在思考处理中" in slow_replies[0]["body"]
+            assert slow_replies[1]["body"] == "SLOW_OK"
+            assert done_hist == ["in_progress", "done"], f"unexpected status transitions: {done_hist}"
+            print("PASS 4: 收到即标进行中 + 慢思考自动回执 + 完成后标 done 验证通过")
             print("ALL_PASS FAIL=0")
     finally:
         httpd.shutdown()

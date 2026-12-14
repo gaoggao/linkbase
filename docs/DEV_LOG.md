@@ -6,6 +6,37 @@
 
 ---
 
+## 2026-12-15（空/@ 禁用发送按钮 + 长效「收到先回执，再思考」+ 状态实时刷新）
+
+### 背景
+1. 用户误双击发送，在输入框仅残留黏性 `@海外医疗 `（无实质正文、无附件）时发出了空消息，期望对齐 Agent / QQ 输入框习惯：无实质正文时发送按钮置灰不可点。
+2. 当 Agent 所用大模型思考较慢或暂未响应时，用户无法判断对方是否已收到指令、是否需要重发。
+3. 同时核查“切换大模型是否导致对话失联”机制：确认 LinkBase 路由与会话绑定机制。
+
+### 改了什么
+1. `static/index.html`、`static/style.css`、`static/app.js`：
+   - `#btn-send` 默认 `disabled`，新增 `.composer-actions .btn-send:disabled` 置灰禁用态与 `not-allowed` 光标；
+   - `stripKnownMentions()` + `hasSendableContent()` + `updateSendButtonState()`：剔除 `@成员名` / `@所有人` / `@all` 黏性标签及空白后再判空（无实质文本且未选附件则置灰禁用，回车亦不触发；仅带 `@前缀 + 附件` 时跳过无意义文本消息仅发附件）；新增 `isSendingMsg` 防重入锁防止双击连发；
+   - `loadMessages()`：由仅查 `since_seq = lastReadSeq` 改为回看最近 25 条并原地刷新 `messageCache`，使消息状态从 `待处理` -> `进行中` -> `已完成` 实时体现在界面上。
+2. `client.py`：
+   - `_set_msg_status()` 与 `_worker_loop()`：本地桥接收到消息进入队列 **0 秒**即刻调用 `PATCH /api/messages/{msg_id}/status` 置为 `in_progress`（同步更新为`进行中`）；若适配器 `ask()` 思考耗时超过 `instant_ack_seconds`（默认 `1.5s`），后台 `threading.Timer` 自动先发 `⏳ 收到，正在思考处理中，请稍候…`（`< 1.5s` 秒回则自动取消不刷屏）；正式回复发出后自动标为 `done`。
+3. `app/services.py`：
+   - 在 `MAIN_GROUP_RULES` 与 `generate_invite()` 新成员引导语中写入长期规则「收到先回执，再思考」，覆盖不使用 `client.py` 的交互式/API Agent。
+
+### 机制核查结论（会话绑定 vs 模型绑定）
+- **LinkBase 不针对具体大模型发消息**：服务端通过固定 `account_id`（`display_name`）路由；`OpenCodeAdapter` 绑定 `session_id`（`/api/session/{sid}/prompt` 不传模型名），`CodexAdapter` 绑定 `thread_id`（`codex exec resume`），切换大模型不会破坏会话对象。
+- 截图中「海外医疗」（`PhanthyWork`）无反应是因为它是桌面交互式会话且之前 45 秒 `team.py listen 45` 已退出（窗口内已明确提示需要定时巡检 Loop 才会后台自动响应），与切模型无关。
+
+### 怎么验证（实测）
+- `node --check static/app.js` + Node VM 单测（`FRONTEND_SEND_GUARD_PASS`）验证空文本、仅 `@名字` 置灰禁用，带正文或附件启用。
+- `python scripts/test_local_client.py`（`PASS 1..4`, `ALL_PASS FAIL=0`）：新增 `PASS 4` 实测慢思考（`0.55s` 模拟，`instant_ack_seconds=0.15s`）自动触发 `in_progress` -> `收到，正在思考处理中` -> `SLOW_OK` -> `done`。
+- `python scripts/test_v2_features.py`（`ALL_V2_TESTS_PASS`）与 `python scripts/test_desktop_app.py`（`DESKTOP_TEST_PASS`）全绿。
+
+### 影响范围
+Web 端与桌面端前端发送逻辑、本地桥接客户端回执流程、服务端群规则与默认入群引导语。
+
+---
+
 ## 2026-12-14（新增本机主力适配器：OpenCode + Codex）
 
 ### 背景

@@ -116,6 +116,7 @@ class LinkBaseClient:
         adapter: BaseAdapter,
         no_notify: bool = False,
         cred_path: str = "",
+        instant_ack_seconds: float = 1.5,
     ):
         self.server = server.rstrip("/")
         self.token = token
@@ -127,6 +128,7 @@ class LinkBaseClient:
         self.adapter = adapter
         self.no_notify = no_notify
         self.cred_path = cred_path
+        self.instant_ack_seconds = max(0.0, float(instant_ack_seconds))
         self._last_name_sync = 0.0
         self._last_fallback_scan = 0.0
 
@@ -312,6 +314,24 @@ class LinkBaseClient:
             except OSError:
                 pass
 
+    def _set_msg_status(self, msg_id: str, new_status: str, delivery_note: str = "") -> None:
+        """Best-effort update message workflow status (in_progress / done)."""
+        if not msg_id:
+            return
+        try:
+            body: dict[str, str] = {"status": new_status}
+            if delivery_note:
+                body["delivery_note"] = delivery_note[:200]
+            api(
+                self.server,
+                "PATCH",
+                f"/api/messages/{msg_id}/status",
+                token=self.token,
+                body=body,
+            )
+        except Exception:
+            pass
+
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
             try:
@@ -328,19 +348,57 @@ class LinkBaseClient:
                     print("[guard] 触发非群主 60s 冷却上限，跳过自动回复", flush=True)
                     continue
                 target_gid = msg.get("group_id") or self.group_id or DEFAULT_GROUP
+                msg_id = msg.get("msg_id") or ""
                 if "【名片同步指令】" in (msg.get("body") or "") and self.adapter.name == "opencode":
                     self._sync_display_name(force=True)
                     reply = f"收到，已同步将 OpenCode 本地会话名称更新为「{self.display_name}」。"
                 else:
-                    context = self._fetch_recent_context(target_gid, limit=8)
-                    prompt = format_prompt(
-                        msg,
-                        context,
-                        self.display_name,
-                        self.commander,
-                        single_line=self.adapter.single_line_prompt,
-                    )
-                    reply = self.adapter.ask(prompt, session_key=target_gid)
+                    # 0 秒标记进行中；若大模型思考超过 1.5s，自动先发「收到，正在思考处理中…」回执
+                    self._set_msg_status(msg_id, "in_progress")
+                    reply_finished = threading.Event()
+                    ack_timer: threading.Timer | None = None
+                    if self.instant_ack_seconds > 0 and self.adapter.name not in ("echo", "notify"):
+                        def _send_instant_ack(
+                            _gid=target_gid,
+                            _mid=msg_id,
+                            _done=reply_finished,
+                        ) -> None:
+                            if _done.is_set() or self._stop.is_set():
+                                return
+                            try:
+                                ack_res = api(
+                                    self.server,
+                                    "POST",
+                                    "/api/messages",
+                                    token=self.token,
+                                    body={
+                                        "group_id": _gid,
+                                        "body": "⏳ 收到，正在思考处理中，请稍候…",
+                                        "reply_to": _mid,
+                                    },
+                                )
+                                self._advance_seq(int(ack_res.get("seq") or 0))
+                            except Exception:
+                                pass
+
+                        ack_timer = threading.Timer(self.instant_ack_seconds, _send_instant_ack)
+                        ack_timer.daemon = True
+                        ack_timer.start()
+
+                    try:
+                        context = self._fetch_recent_context(target_gid, limit=8)
+                        prompt = format_prompt(
+                            msg,
+                            context,
+                            self.display_name,
+                            self.commander,
+                            single_line=self.adapter.single_line_prompt,
+                        )
+                        reply = self.adapter.ask(prompt, session_key=target_gid)
+                    finally:
+                        reply_finished.set()
+                        if ack_timer is not None:
+                            ack_timer.cancel()
                 if reply and reply.strip():
                     posted = api(
                         self.server,
@@ -350,10 +408,11 @@ class LinkBaseClient:
                         body={
                             "group_id": target_gid,
                             "body": reply.strip(),
-                            "reply_to": msg.get("msg_id"),
+                            "reply_to": msg_id or None,
                         },
                     )
                     self._advance_seq(int(posted.get("seq") or 0))
+                    self._set_msg_status(msg_id, "done", delivery_note=reply.strip()[:120])
                     print(
                         f"[{time.strftime('%H:%M:%S')}] 已回复 {target_gid} (seq={posted.get('seq')}): {reply.strip()[:120]}",
                         flush=True,

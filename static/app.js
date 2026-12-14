@@ -302,10 +302,15 @@ function showMain() {
     if (fi && typeof fi.addEventListener === 'function') {
       fi.addEventListener('change', () => updateFileSelectedHint());
     }
+    const msgInput = document.getElementById('msg-input');
+    if (msgInput && typeof msgInput.addEventListener === 'function') {
+      msgInput.addEventListener('input', () => updateSendButtonState());
+    }
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('click', () => hideQQContextMenu());
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideQQContextMenu(); });
     }
+    updateSendButtonState();
     listenersInitialized = true;
   }
   loadAvatars();
@@ -643,6 +648,7 @@ async function selectGroup(groupId) {
   await loadMessages();
   // 标记已读
   await markRead();
+  updateSendButtonState();
 }
 
 function renderGroupRules() {
@@ -691,6 +697,7 @@ function updateFileSelectedHint() {
     hint.textContent = '';
     hint.style.display = 'none';
   }
+  updateSendButtonState();
 }
 
 async function editGroupRules() {
@@ -905,6 +912,7 @@ function clickMember(displayName) {
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
   hideMentionDropdown();
+  updateSendButtonState();
 }
 
 function showCreateGroup() {
@@ -1239,20 +1247,25 @@ async function loadMessages(forceScroll = false) {
   if (!currentGroup) return;
   try {
     const wasEmpty = messageCache.length === 0;
+    // 回看最近 25 条历史状态变化（Pending -> In Progress -> Done / 编辑 / 删除）
+    const fetchSince = lastReadSeq > 25 ? (lastReadSeq - 25) : 0;
     const params = new URLSearchParams({
       group_id: currentGroup.group_id,
-      since_seq: lastReadSeq,
+      since_seq: fetchSince,
       limit: 200,
     });
     const data = await api('/api/messages?' + params);
     
-    // 增量追加到缓存（不替换），按 seq 去重
+    // 增量追加或原地刷新已存在消息（保留完整历史的同时实时更新状态标签）
     const newMsgs = data.messages || [];
-    const existingSeq = new Set(messageCache.map(m => m.seq));
+    const seqIndexMap = new Map(messageCache.map((m, idx) => [m.seq, idx]));
     for (const m of newMsgs) {
-      if (!existingSeq.has(m.seq)) {
+      const idx = seqIndexMap.get(m.seq);
+      if (idx !== undefined) {
+        messageCache[idx] = m;
+      } else {
+        seqIndexMap.set(m.seq, messageCache.length);
         messageCache.push(m);
-        existingSeq.add(m.seq);
       }
     }
     // 按 seq 升序排序（保证时间顺序正确）
@@ -1403,14 +1416,47 @@ function getStickyMentionIds() {
     .map(m => m.account_id);
 }
 
-async function sendMsg() {
+let isSendingMsg = false;
+
+function stripKnownMentions(rawText) {
+  let rest = (rawText || '').trim();
+  const members = currentGroup && currentGroup.members ? currentGroup.members : [];
+  const names = [...members.map(m => m.display_name).filter(Boolean), '所有人', 'all'];
+  names.sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    rest = rest.replace(new RegExp('(?:^|\\s)@' + escaped + '(?=\\s|$)', 'g'), ' ');
+  }
+  rest = rest.trim();
+  return rest === '@' ? '' : rest;
+}
+
+function hasSendableContent() {
   const input = document.getElementById('msg-input');
-  let body = input.value.trim();
   const fileInput = document.getElementById('file-input');
-  if (!body && fileInput.files.length === 0) {
-    alert('请输入消息或选择文件');
+  const filesCount = fileInput && fileInput.files ? fileInput.files.length : 0;
+  if (filesCount > 0) return true;
+  if (!input) return false;
+  return stripKnownMentions(input.value).length > 0;
+}
+
+function updateSendButtonState() {
+  const btn = document.getElementById('btn-send');
+  if (!btn) return;
+  btn.disabled = isSendingMsg || !hasSendableContent();
+}
+
+async function sendMsg() {
+  if (isSendingMsg) return;
+  const input = document.getElementById('msg-input');
+  const fileInput = document.getElementById('file-input');
+  if (!input || !fileInput) return;
+  if (!hasSendableContent()) {
+    updateSendButtonState();
     return;
   }
+
+  let body = input.value.trim();
 
   // 清理失效的 @：仅群聊校验；1v1 私聊不需要输入 @（后端自动推给对方）
   const isDm = currentGroup && currentGroup.kind === 'dm';
@@ -1428,13 +1474,18 @@ async function sendMsg() {
       if (stale.length > 0) {
         alert('该成员不存在：' + stale.join('、') + '（可能已改名或移出，已自动移除）');
       }
-      if (!body && fileInput.files.length === 0) return;
+      if (!hasSendableContent()) {
+        updateSendButtonState();
+        return;
+      }
     }
   }
 
+  isSendingMsg = true;
+  updateSendButtonState();
   try {
-    // 先发消息（如果有文件，分开传）
-    if (body) {
+    // 先发消息（仅有 @ 前缀 + 附件时，不再单独发出空文本消息）
+    if (stripKnownMentions(body).length > 0) {
       await api('/api/messages', {
         method: 'POST',
         body: JSON.stringify({
@@ -1474,6 +1525,9 @@ async function sendMsg() {
   } catch (e) {
     // @不存在的成员等：直接显示后端原因，不吞掉
     alert(e.message);
+  } finally {
+    isSendingMsg = false;
+    updateSendButtonState();
   }
 }
 
@@ -2646,7 +2700,9 @@ function initEnterToSend() {
     // Enter 发送（除非 Shift 按住）
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      sendMsg();
+      if (hasSendableContent() && !isSendingMsg) {
+        sendMsg();
+      }
     }
   });
 }
@@ -2787,6 +2843,7 @@ function selectMention(idx) {
   input.focus();
   
   hideMentionDropdown();
+  updateSendButtonState();
 }
 
 // ---------- 启动 ----------
