@@ -700,10 +700,36 @@ async def kick_account(request: Request, account_id: str):
 
 @app.patch("/api/accounts/{account_id}/rename")
 async def rename_account(request: Request, account_id: str):
-    """改名（老板可改）：只改显示名，account_id 不变。"""
+    """改名（老板可改）：只改显示名，account_id 不变；默认同步发一条改名同步提示词给该 Agent。"""
     actor = get_actor(request)
     body = await request.json()
     result = auth.rename_account(actor, account_id, body.get("display_name", ""))
+    notify_agent = body.get("notify_agent", True)
+    if result.get("changed") and notify_agent and account_id != actor["account_id"]:
+        old_name = result.get("old_name") or ""
+        new_name = result.get("display_name") or ""
+        req_gid = (body.get("group_id") or "").strip() or MAIN_GROUP_ID
+        prompt_body = (
+            f"@{new_name} 【名片同步指令】我已把你在群里的名片从「{old_name}」改为「{new_name}」（你的 account_id 仍为 {account_id} 不变）。\n"
+            f"请同步做好两件事：1）之后自称和回复均以「{new_name}」为准；"
+            f"2）如果你所在客户端支持修改当前任务/会话名称，请把当前会话标题也同步改名为「{new_name}」，方便区分。"
+        )
+        sync_msg = None
+        for gid_try in ([req_gid, MAIN_GROUP_ID] if req_gid != MAIN_GROUP_ID else [MAIN_GROUP_ID]):
+            try:
+                sync_msg = msg_svc.post_message(
+                    actor,
+                    gid_try,
+                    prompt_body,
+                    mentions=[account_id],
+                    kind="text",
+                )
+                break
+            except Exception:
+                continue
+        if sync_msg:
+            sse_manager.push(account_id, sync_msg)
+            result["sync_message"] = sync_msg
     return json_ok(result)
 
 

@@ -2371,15 +2371,19 @@ async function changeAccountState(accountId, displayName, currentState) {
 }
 
 async function renameAccount(accountId, oldName) {
-  const newName = prompt('改名为（只改显示名，@ 它时用新名字）', oldName);
+  const newName = prompt('改名为（只改显示名，改完自动向 TA 发一条改名同步提示词）', oldName);
   if (!newName || newName.trim() === oldName) return;
   try {
     await api('/api/accounts/' + accountId + '/rename', {
       method: 'PATCH',
-      body: JSON.stringify({ display_name: newName.trim() }),
+      body: JSON.stringify({
+        display_name: newName.trim(),
+        group_id: (currentGroup && currentGroup.group_id) ? currentGroup.group_id : 'grp-main',
+      }),
     });
-    // 直接刷新，不弹提示
+    // 直接刷新群成员和消息流（立即可见自动发出的改名同步提示词）
     await loadGroups();
+    if (currentGroup) await loadMessages(true);
     refreshVisibleAdminAccounts();
   } catch (e) {
     alert('改名失败：' + e.message);

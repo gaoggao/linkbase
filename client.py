@@ -269,9 +269,9 @@ class LinkBaseClient:
             notify(f"{author} @{self.display_name}", body[:200])
         self._task_queue.put(msg)
 
-    def _sync_display_name(self) -> None:
+    def _sync_display_name(self, force: bool = False) -> None:
         now = time.time()
-        if now - self._last_name_sync < 5.0:
+        if not force and now - self._last_name_sync < 5.0:
             return
         self._last_name_sync = now
         try:
@@ -328,15 +328,19 @@ class LinkBaseClient:
                     print("[guard] 触发非群主 60s 冷却上限，跳过自动回复", flush=True)
                     continue
                 target_gid = msg.get("group_id") or self.group_id or DEFAULT_GROUP
-                context = self._fetch_recent_context(target_gid, limit=8)
-                prompt = format_prompt(
-                    msg,
-                    context,
-                    self.display_name,
-                    self.commander,
-                    single_line=self.adapter.single_line_prompt,
-                )
-                reply = self.adapter.ask(prompt, session_key=target_gid)
+                if "【名片同步指令】" in (msg.get("body") or "") and self.adapter.name == "opencode":
+                    self._sync_display_name(force=True)
+                    reply = f"收到，已同步将 OpenCode 本地会话名称更新为「{self.display_name}」。"
+                else:
+                    context = self._fetch_recent_context(target_gid, limit=8)
+                    prompt = format_prompt(
+                        msg,
+                        context,
+                        self.display_name,
+                        self.commander,
+                        single_line=self.adapter.single_line_prompt,
+                    )
+                    reply = self.adapter.ask(prompt, session_key=target_gid)
                 if reply and reply.strip():
                     posted = api(
                         self.server,
