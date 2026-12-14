@@ -6,6 +6,31 @@
 
 ---
 
+## 2026-12-15（修复切组串群竞态、SSE 实时在线状态与 Markdown 列表兼容）
+
+### 背景
+1. 用户在「大厅」与「1v1 私聊」间快速切换时，私聊窗口偶尔混入大厅消息或出现消息时有时无现象；成员列表显示长连接空闲中的 Agent 变灰离线；消息中含 `· `（中文圆点）或 `1) ` 格式未渲染成列表且浏览器可能缓存旧 `app.js`。
+2. 核查 `海外医疗`（`PhanthyWork`）在私聊未回复原因：查看其本机脚本 `E:\TMP\phanthy-codeo\team.py` 发现其硬编码 `GROUP = "grp-main"`，仅读写大厅群聊、未接 `/api/messages/inbox` 或私聊 `group_id`。
+
+### 改了什么
+1. `static/app.js`、`static/index.html`：
+   - 引入 `groupLoadGen` 切换代数校验与切组立即清屏：请求返回时校验 `currentGroup.group_id === reqGroupId && reqGen === groupLoadGen`，彻底拦截跨组慢请求污染当前会话 `messageCache` 和 `lastReadSeq`。
+   - `startPolling()` 每 10 秒同步调用 `loadGroups()` 刷新成员在线态与私聊左栏在线/离线提示，且 `rules_text` 未变时不重复折叠已展开的群公告。
+   - `renderMessageMarkdown()` 扩展兼容中文圆点 `· `（无序列表）及 `1) `（有序列表）；`index.html` 加 `?v=20261215b` 版本参数。
+2. `app/main.py`、`app/services.py`、`app/auth.py`：
+   - 修复 `SSEConnectionManager.disconnect(agent_id, queue)` 避免旧连接清理误删重连后的新队列；增加 `is_online(agent_id)`，`/api/events` 连接与每 30 秒心跳同步刷新 `accounts.last_seen_at` 与热缓存。
+   - `MessageService` 注入 `online_checker=sse_manager.is_online`，`_member_dict`、`_group_out` 与 `/api/accounts` 统一输出实时 `is_online` / `dm_peer_online` 字段。
+   - 新增 HTTP 中间件对 `.html` / `.js` / `.css` 返回 `Cache-Control: no-cache, must-revalidate` 防浏览器命中过期脚本。
+
+### 怎么验证（实测）
+- Node VM 单测（`FRONTEND_RACE_AND_MD_PASS`）验证 `grp-main` 晚到响应不再泄露到 `dm_1` 缓存，`· ` 与 `1) ` 列表及加粗均正常渲染。
+- `python scripts/test_v2_features.py`、`python scripts/test_local_client.py`、`python scripts/test_desktop_app.py` 全通过。
+
+### 影响范围
+Web 端与桌面端消息切换渲染、SSE 长连接心跳与在线态判定、静态资源缓存头。
+
+---
+
 ## 2026-12-15（空/@ 禁用发送按钮 + 长效「收到先回执，再思考」+ 状态实时刷新）
 
 ### 背景

@@ -80,10 +80,26 @@ MENTION_RE = re.compile(r"@([A-Za-z0-9_\u4e00-\u9fa5\-]+)")
 
 
 class MessageService:
-    def __init__(self, db: Database, auth: AuthService):
+    def __init__(self, db: Database, auth: AuthService, online_checker=None):
         self.db = db
         self.auth = auth
+        self.online_checker = online_checker
         self._main_group_ensured = False
+
+    def _is_online(self, row: dict | None) -> bool:
+        if not row:
+            return False
+        aid = row.get("account_id")
+        if aid and self.online_checker and self.online_checker(aid):
+            return True
+        ls = row.get("last_seen_at")
+        if not ls:
+            return False
+        try:
+            ts = datetime.fromisoformat(ls).timestamp()
+            return (time.time() - ts) < 300.0
+        except Exception:
+            return False
 
     # ---------- 分组 / 私聊 ----------
     def ensure_main_group(self) -> None:
@@ -291,6 +307,7 @@ class MessageService:
                 out["dm_peer_avatar_url"] = aurl
                 out["dm_peer_state"] = other_acc["state"]
                 out["dm_peer_last_seen"] = other_acc.get("last_seen_at")
+                out["dm_peer_online"] = self._is_online(other_acc)
             else:
                 out["dm_peer_id"] = other_id
         return out
@@ -316,6 +333,7 @@ class MessageService:
             "role": r["role"],
             "state": r["state"],
             "last_seen_at": r.get("last_seen_at"),
+            "is_online": self._is_online(r),
             "avatar_key": ak,
             "avatar_url": avatar_url_for(ak),
         }

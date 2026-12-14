@@ -65,12 +65,6 @@ app.add_middleware(
 )
 
 # ---------- 初始化 ----------
-db = Database()
-auth = AuthService(db)
-msg_svc = MessageService(db, auth)
-cleanup_svc = FileCleanupService(db)
-
-
 class SSEConnectionManager:
     """SSE 连接管理：agent_id -> asyncio.Queue。
     有人 @ 某个 agent 时，把事件 push 进它的队列，由 SSE 生成器推给 agent。"""
@@ -82,8 +76,9 @@ class SSEConnectionManager:
         self._connections[agent_id] = q
         return q
 
-    def disconnect(self, agent_id: str):
-        self._connections.pop(agent_id, None)
+    def disconnect(self, agent_id: str, queue: asyncio.Queue | None = None):
+        if queue is None or self._connections.get(agent_id) is queue:
+            self._connections.pop(agent_id, None)
 
     def push(self, agent_id: str, event: dict):
         q = self._connections.get(agent_id)
@@ -93,11 +88,27 @@ class SSEConnectionManager:
             except asyncio.QueueFull:
                 pass
 
+    def is_online(self, agent_id: str) -> bool:
+        return agent_id in self._connections
+
     def all_online(self) -> list:
         return list(self._connections.keys())
 
 
+db = Database()
+auth = AuthService(db)
 sse_manager = SSEConnectionManager()
+msg_svc = MessageService(db, auth, online_checker=sse_manager.is_online)
+cleanup_svc = FileCleanupService(db)
+
+
+@app.middleware("http")
+async def _no_stale_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path or ""
+    if path in ("/", "/index.html", "/app.js", "/style.css") or path.endswith((".js", ".css", ".html")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 
@@ -415,9 +426,18 @@ async def sse_events(request: Request):
     agent_id = actor["account_id"]
     display_name = actor.get("display_name", "")
 
+    def _touch_sse_seen():
+        now = db.now()
+        cached = db.cache.get_by_id(agent_id)
+        if cached:
+            cached["last_seen_at"] = now
+        db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?", (now, agent_id))
+
     queue = await sse_manager.connect(agent_id)
+    _touch_sse_seen()
 
     async def event_generator():
+        last_touch = time.time()
         try:
             # 连接确认
             yield f"event: connected\ndata: {json.dumps({'account_id': agent_id, 'display_name': display_name}, ensure_ascii=False)}\n\n"
@@ -426,10 +446,14 @@ async def sse_events(request: Request):
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"event: mention\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
-                    # 心跳注释，防连接空闲被中间设备掐断
+                    # 心跳注释，防连接空闲被中间设备掐断，并每 30 秒同步活跃时间
+                    if time.time() - last_touch >= 30.0:
+                        _touch_sse_seen()
+                        last_touch = time.time()
                     yield ": heartbeat\n\n"
         finally:
-            sse_manager.disconnect(agent_id)
+            sse_manager.disconnect(agent_id, queue)
+            _touch_sse_seen()
 
     return StreamingResponse(
         event_generator(),
@@ -589,6 +613,7 @@ async def list_accounts(request: Request):
         key = a.get("avatar_key") or "agent"
         a["avatar_key"] = key
         a["avatar_url"] = avatar_url_for(key)
+        a["is_online"] = sse_manager.is_online(a["account_id"]) or msg_svc._is_online(a)
         gids = list(gm_map.get(a["account_id"], []))
         if a.get("group_id") and a["group_id"] not in gids and a["group_id"] != MAIN_GROUP_ID:
             gids.append(a["group_id"])

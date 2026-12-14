@@ -217,22 +217,22 @@ function renderMessageMarkdown(body) {
       continue;
     }
 
-    // 无序列表 - / * / •
-    if (/^\s*[-*•]\s+/.test(ln)) {
+    // 无序列表 - / * / • / ·
+    if (/^\s*[-*•·]\s+/.test(ln)) {
       const items = [];
-      while (i < linesStage1.length && /^\s*[-*•]\s+/.test(linesStage1[i])) {
-        items.push('<li>' + formatInline(linesStage1[i].replace(/^\s*[-*•]\s+/, '')) + '</li>');
+      while (i < linesStage1.length && /^\s*[-*•·]\s+/.test(linesStage1[i])) {
+        items.push('<li>' + formatInline(linesStage1[i].replace(/^\s*[-*•·]\s+/, '')) + '</li>');
         i++;
       }
       out.push('<ul class="md-list">' + items.join('') + '</ul>');
       continue;
     }
 
-    // 有序列表 1. 2.
-    if (/^\s*\d+[.、]\s+/.test(ln)) {
+    // 有序列表 1. / 2、/ 1)
+    if (/^\s*\d+[.、)]\s+/.test(ln)) {
       const items = [];
-      while (i < linesStage1.length && /^\s*\d+[.、]\s+/.test(linesStage1[i])) {
-        items.push('<li>' + formatInline(linesStage1[i].replace(/^\s*\d+[.、]\s+/, '')) + '</li>');
+      while (i < linesStage1.length && /^\s*\d+[.、)]\s+/.test(linesStage1[i])) {
+        items.push('<li>' + formatInline(linesStage1[i].replace(/^\s*\d+[.、)]\s+/, '')) + '</li>');
         i++;
       }
       out.push('<ol class="md-list">' + items.join('') + '</ol>');
@@ -247,8 +247,8 @@ function renderMessageMarkdown(body) {
       !/^\s*(#{1,4})\s+/.test(linesStage1[i]) &&
       !/^\s*([-*_])\1{2,}\s*$/.test(linesStage1[i]) &&
       !/^\s*>\s?/.test(linesStage1[i]) &&
-      !/^\s*[-*•]\s+/.test(linesStage1[i]) &&
-      !/^\s*\d+[.、]\s+/.test(linesStage1[i]) &&
+      !/^\s*[-*•·]\s+/.test(linesStage1[i]) &&
+      !/^\s*\d+[.、)]\s+/.test(linesStage1[i]) &&
       !/^\x01LBCODEBLOCK_\d+\x01$/.test(linesStage1[i].trim())
     ) {
       if (
@@ -494,11 +494,14 @@ async function loadGroups() {
     if (groups.length > 0 && !currentGroup) {
       selectGroup(groups[0].group_id);
     } else if (currentGroup) {
-      // 刷新当前分组（含成员列表，改名/禁言后立即更新，不用手动刷新）
+      // 刷新当前分组（含成员列表与在线状态，改名/禁言后立即更新；公告内容未变时不重置展开状态）
+      const prevRules = currentGroup.rules_text || '';
       const g = groups.find(g => g.group_id === currentGroup.group_id);
       if (g) {
         currentGroup = g;
-        renderGroupRules();
+        if ((g.rules_text || '') !== prevRules) {
+          renderGroupRules();
+        }
         renderMembers();
       }
     }
@@ -533,11 +536,12 @@ function buildGroupDomItem(g, isBoss) {
 
   if (g.kind === 'dm') {
     const avatarUrl = g.peer_avatar_url || getAvatarUrl(g.peer_avatar);
+    const peerOnline = Boolean(g.dm_peer_online) || (g.dm_peer_last_seen && (Date.now() - new Date(g.dm_peer_last_seen).getTime() < 300000));
     item.innerHTML =
-      '<div class="dm-avatar"><img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt=""></div>' +
+      '<div class="dm-avatar' + (peerOnline ? '' : ' offline') + '"><img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt=""></div>' +
       '<div class="group-info">' +
         '<div class="group-name">' + escapeHtml(g.name) + ' <span class="dm-pill">私聊</span>' + unreadDot + '</div>' +
-        '<div class="group-meta">1 对 1 对话</div>' +
+        '<div class="group-meta">' + (peerOnline ? '在线 · 1 对 1' : '离线 · 1 对 1') + '</div>' +
       '</div>';
   } else {
     const iconText = g.group_id === 'grp-main' ? '🏠' : '📁';
@@ -632,20 +636,31 @@ function renderChatHeader() {
   }
 }
 
+let groupLoadGen = 0;
+
 async function selectGroup(groupId) {
-  currentGroup = groups.find(g => g.group_id === groupId);
-  // 切组：清空消息缓存，重置序号
+  const nextGroup = groups.find(g => g.group_id === groupId);
+  if (!nextGroup) return;
+  groupLoadGen++;
+  const reqGen = groupLoadGen;
+  currentGroup = nextGroup;
+  // 切组：清空消息缓存，重置序号，并立即清空画面防止残留上组内容
   messageCache = [];
   lastReadSeq = 0;
   stickyMentions = [];
+  const msgList = document.getElementById('message-list');
+  if (msgList) {
+    msgList.innerHTML = '<p class="muted" style="text-align:center;padding:40px;">加载中...</p>';
+  }
   renderGroupList();
   renderChatHeader();
   // 显示群公告
   renderGroupRules();
   // 显示分组成员
   renderMembers();
-  // 加载消息
-  await loadMessages();
+  // 加载消息（带代数防串群）
+  await loadMessages(true, reqGen);
+  if (reqGen !== groupLoadGen) return;
   // 标记已读
   await markRead();
   updateSendButtonState();
@@ -734,7 +749,7 @@ function renderMembers() {
   
   members.forEach(m => {
     const isMe = currentUser && m.account_id === currentUser.account_id;
-    const isOnline = isMe || (m.last_seen_at && (Date.now() - new Date(m.last_seen_at).getTime() < 300000));
+    const isOnline = isMe || Boolean(m.is_online) || (m.last_seen_at && (Date.now() - new Date(m.last_seen_at).getTime() < 300000));
 
     const item = document.createElement('div');
     item.className = 'member-item' + (isMe ? ' me' : '') + (isOnline ? ' online' : ' offline');
@@ -1243,19 +1258,26 @@ function copyInvitePrompt() {
 }
 
 // ---------- 消息 ----------
-async function loadMessages(forceScroll = false) {
+async function loadMessages(forceScroll = false, expectedGen = null) {
   if (!currentGroup) return;
+  const reqGroupId = currentGroup.group_id;
+  const reqGen = expectedGen !== null ? expectedGen : groupLoadGen;
   try {
     const wasEmpty = messageCache.length === 0;
     // 回看最近 25 条历史状态变化（Pending -> In Progress -> Done / 编辑 / 删除）
     const fetchSince = lastReadSeq > 25 ? (lastReadSeq - 25) : 0;
     const params = new URLSearchParams({
-      group_id: currentGroup.group_id,
+      group_id: reqGroupId,
       since_seq: fetchSince,
       limit: 200,
     });
     const data = await api('/api/messages?' + params);
-    
+
+    // 防止快速切换分组/私聊时，前一个群的晚到响应把消息写进当前群造成串群或覆盖！
+    if (!currentGroup || currentGroup.group_id !== reqGroupId || reqGen !== groupLoadGen) {
+      return;
+    }
+
     // 增量追加或原地刷新已存在消息（保留完整历史的同时实时更新状态标签）
     const newMsgs = data.messages || [];
     const seqIndexMap = new Map(messageCache.map((m, idx) => [m.seq, idx]));
@@ -1622,12 +1644,18 @@ async function markRead() {
 }
 
 // ---------- 轮询 ----------
+let pollTickCount = 0;
 function startPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => {
+    pollTickCount++;
     if (currentGroup) {
       loadMessages();
       loadUnread();
+      // 每 10 秒顺带刷新成员在线状态与会话列表
+      if (pollTickCount % 2 === 0) {
+        loadGroups();
+      }
     }
   }, 5000); // 5 秒轮询
 }

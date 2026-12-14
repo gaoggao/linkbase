@@ -253,8 +253,10 @@ class AuthService:
                      {"method": "password", "ip": ip}, ip)
         
         # 更新 last_seen_at
+        now = self.db.now()
+        account["last_seen_at"] = now
         self.db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?",
-                     (self.db.now(), account["account_id"]))
+                     (now, account["account_id"]))
         
         return {"session_id": session_id, "account": self._public_account(account)}
 
@@ -279,8 +281,10 @@ class AuthService:
             raise AuthError(401, "account deleted")
         
         # 更新 last_seen_at（agent API 调用也算活跃）
+        now = self.db.now()
+        account["last_seen_at"] = now
         self.db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?",
-                     (self.db.now(), account["account_id"]))
+                     (now, account["account_id"]))
         
         return self._public_account(account)
 
@@ -326,8 +330,10 @@ class AuthService:
                      {"ip": ip}, ip)
         
         # 更新 last_seen_at
+        now = self.db.now()
+        account["last_seen_at"] = now
         self.db.write("UPDATE accounts SET last_seen_at = ? WHERE account_id = ?",
-                     (self.db.now(), account["account_id"]))
+                     (now, account["account_id"]))
         
         return {
             "session_id": session_id,
