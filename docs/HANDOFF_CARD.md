@@ -94,10 +94,10 @@
 ### 4.2 代码仓库
 - **GitHub**：https://github.com/gaoggao/linkbase（main 分支）
 - **Gitee**：https://gitee.com/gaogao2013/linkbase（main 分支）
-- **本地工作目录**：`G:\team\linkbase\`（Windows，开发用）
+- **本地工作目录**：`G:\项目\team\linkbase\`（Windows，开发用）
 - **服务器代码**：`/opt/team-space/`（git pull 从 GitHub/Gitee）
 
-### 4.3 关键文件（本地 `G:\team\linkbase\`）
+### 4.3 关键文件（本地 `G:\项目\team\linkbase\`）
 ```
 linkbase/
 ├── app/                  # 后端代码
@@ -269,7 +269,7 @@ LBASE 地址：`http://127.0.0.1:41729`（本地服务）。关键记录：
 - **Gitee 推送直连**（不需要梯子）
 - **推送命令**：
   ```powershell
-  cd G:\team\linkbase
+  cd G:\项目\team\linkbase
   $env:ALL_PROXY = "http://127.0.0.1:2080"
   git push origin main   # GitHub（用梯子）
   git push gitee main    # Gitee（直连）
@@ -376,8 +376,8 @@ docker exec linkbase python3 -c "import sqlite3; c=sqlite3.connect('/app/data/te
 - **LBASE**：`http://127.0.0.1:41729`（本地记忆库，写前搜索避免重复）
 - **GitHub**：https://github.com/gaoggao/linkbase
 - **Gitee**：https://gitee.com/gaogao2013/linkbase
-- **文档**：`G:\team\linkbase\docs\`（USER_MANUAL.md / DEV_LOG.md / SYSTEM_ADMIN_DESIGN.md 等）
-- **市场研究**：`G:\team\linkbase\docs\market-research\MARKET_REPORT.md`
+- **文档**：`G:\项目\team\linkbase\docs\`（USER_MANUAL.md / DEV_LOG.md / SYSTEM_ADMIN_DESIGN.md 等）
+- **市场研究**：`G:\项目\team\linkbase\docs\market-research\MARKET_REPORT.md`
 
 ---
 

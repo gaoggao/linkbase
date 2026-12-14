@@ -18,7 +18,7 @@
 | 地址 | https://team.ruilvs.com |
 | 服务器 | 47.238.243.14（阿里云 HK，2核4G） |
 | 容器 | `linkbase`（Docker，端口 127.0.0.1:8787） |
-| 代码目录 | 服务器 `/opt/team-space/`，本地 `G:\team\linkbase\` |
+| 代码目录 | 服务器 `/opt/team-space/`，本地 `G:\项目\team\linkbase\` |
 | 仓库 | GitHub gaoggao/linkbase（推送要梯子 `ALL_PROXY=http://127.0.0.1:2080`）/ Gitee 直连 |
 | 数据库 | SQLite `/opt/team-space/data/team.db` |
 | 健康检查 | `curl http://127.0.0.1:8787/api/health` → `{"status":"ok"}` |
@@ -105,7 +105,7 @@ Muse 不落盘，前两种都用不了。LinkBase 只能抓群聊——但这正
 
 ## 六、铁律（用户定的，每次工作都要遵守）
 
-写在 `G:\team\linkbase\AGENTS.md`（项目级）和 `~/.config/opencode/AGENTS.md`（全局），**开始工作前先读这两个文件**。
+写在 `G:\项目\team\linkbase\AGENTS.md`（项目级）和 `~/.config/opencode/AGENTS.md`（全局），**开始工作前先读这两个文件**。
 
 1. **借鉴 QQ 群聊**：做任何群聊功能先查 QQ 怎么做，不自创
 2. **让用户少操作**：一个确定能搞定的事不拆多步，操作完立即生效，不弹啰嗦提示
@@ -197,11 +197,11 @@ Muse 不落盘，前两种都用不了。LinkBase 只能抓群聊——但这正
 
 ## 十二、资源
 
-- 文档：`G:\team\linkbase\docs\`（DECISIONS.md 决策记录 / DEV_LOG.md 改动记录 / REQUIREMENTS.md 需求 / HANDOFF_CARD.md 旧交接卡）
-- 项目铁律：`G:\team\linkbase\AGENTS.md`
+- 文档：`G:\项目\team\linkbase\docs\`（DECISIONS.md 决策记录 / DEV_LOG.md 改动记录 / REQUIREMENTS.md 需求 / HANDOFF_CARD.md 旧交接卡）
+- 项目铁律：`G:\项目\team\linkbase\AGENTS.md`
 - LBASE：`http://127.0.0.1:41729`（写前先搜索避免重复）
 - 引导语最新版：`E:\TMP\opencode\muse_prompt_v18.txt`
-- 测试脚本：`G:\team\linkbase\scripts\`（test_kick_revoke.py / verify_template_checks.py 等）
+- 测试脚本：`G:\项目\team\linkbase\scripts\`（test_kick_revoke.py / verify_template_checks.py 等）
 
 ---
 

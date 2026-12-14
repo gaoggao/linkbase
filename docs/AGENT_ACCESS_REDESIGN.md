@@ -88,7 +88,7 @@ POST /api/agent/login  （旧版邀请码登录，仍可用）
 
 1. **本地测试**：
    ```powershell
-   cd G:\team\linkbase
+   cd G:\项目\team\linkbase
    python -m py_compile app/services.py app/main.py app/auth.py
    ```
 

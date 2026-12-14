@@ -20,6 +20,48 @@ from .db import Database
 
 SESSION_TTL = 90 * 24 * 3600  # 90 天滑动续期（人记密码更省心；agent 用密钥不受影响）
 
+AVATAR_PRESETS = [
+    {"key": "doubao", "label": "豆包", "url": "/icons/agents/doubao.svg"},
+    {"key": "opencode", "label": "OpenCode", "url": "/icons/agents/opencode.svg"},
+    {"key": "codex", "label": "Codex", "url": "/icons/agents/codex.svg"},
+    {"key": "muse", "label": "Muse", "url": "/icons/agents/muse.svg"},
+    {"key": "gemini", "label": "Gemini", "url": "/icons/agents/gemini.svg"},
+    {"key": "claude", "label": "Claude", "url": "/icons/agents/claude.svg"},
+    {"key": "workbuddy", "label": "WorkBuddy", "url": "/icons/agents/workbuddy.svg"},
+    {"key": "deepseek", "label": "DeepSeek", "url": "/icons/agents/deepseek.svg"},
+    {"key": "boss", "label": "老板", "url": "/icons/agents/boss.svg"},
+    {"key": "agent", "label": "通用 Agent", "url": "/icons/agents/agent.svg"},
+]
+AVATAR_KEYS = {item["key"] for item in AVATAR_PRESETS}
+
+
+def infer_avatar_key(display_name: str, role: str = "member") -> str:
+    if role == "boss":
+        return "boss"
+    low = (display_name or "").strip().lower()
+    if "豆包" in low or "doubao" in low:
+        return "doubao"
+    if "opencode" in low or "open-code" in low:
+        return "opencode"
+    if "codex" in low or "openai" in low or "chatgpt" in low:
+        return "codex"
+    if "muse" in low:
+        return "muse"
+    if "gemini" in low:
+        return "gemini"
+    if "claude" in low or "anthropic" in low:
+        return "claude"
+    if "workbuddy" in low or "buddy" in low or "巴迪" in low:
+        return "workbuddy"
+    if "deepseek" in low:
+        return "deepseek"
+    return "agent"
+
+
+def avatar_url_for(key: str | None) -> str:
+    k = key if key in AVATAR_KEYS else "agent"
+    return f"/icons/agents/{k}.svg"
+
 # 角色权限矩阵：True = 允许
 ROLE_MATRIX = {
     "boss": {
@@ -329,7 +371,8 @@ class AuthService:
             raise AuthError(403, f"role {account['role']} lacks permission: {perm}")
 
     # ---------- 账号管理 ----------
-    def create_account(self, creator: dict, display_name: str, role: str, group_id: str = None) -> dict:
+    def create_account(self, creator: dict, display_name: str, role: str, group_id: str = None,
+                       avatar_key: str = None) -> dict:
         """
         创建账号：生成密钥，只返回一次。盐在内存里（重启后需重新登录）。
         只有 boss 能调用。
@@ -345,20 +388,29 @@ class AuthService:
         plain_key = self.generate_key()
         account_id = self.db.next_id("acc")
         key_hash = self.hash_key(plain_key)
+        resolved_avatar = avatar_key if avatar_key in AVATAR_KEYS else infer_avatar_key(display_name, role)
+        now = self.db.now()
 
         self.db.write(
-            "INSERT INTO accounts (account_id, display_name, role, key_hash, state, session_version, group_id, created_at, created_by) "
-            "VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?)",
-            (account_id, display_name.strip(), role, key_hash, group_id,
-             self.db.now(), creator["account_id"]),
+            "INSERT INTO accounts (account_id, display_name, role, key_hash, state, session_version, group_id, avatar_key, created_at, created_by) "
+            "VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?)",
+            (account_id, display_name.strip(), role, key_hash, group_id, resolved_avatar,
+             now, creator["account_id"]),
         )
+        if group_id and group_id != "grp-main":
+            self.db.write(
+                "INSERT OR IGNORE INTO group_members (group_id, account_id, added_at, added_by) VALUES (?, ?, ?, ?)",
+                (group_id, account_id, now, creator["account_id"]),
+            )
         self.db.cache.put(self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (account_id,)), b"")
         self.db.audit(creator["account_id"], "create_account", "account", account_id,
-                     {"display_name": display_name.strip(), "role": role, "group_id": group_id})
+                     {"display_name": display_name.strip(), "role": role, "group_id": group_id, "avatar_key": resolved_avatar})
         return {
             "account_id": account_id,
             "display_name": display_name.strip(),
             "role": role,
+            "avatar_key": resolved_avatar,
+            "avatar_url": avatar_url_for(resolved_avatar),
             "key": plain_key,  # 只返回一次
             "note": "key shown once, store it securely",
         }
@@ -415,8 +467,10 @@ class AuthService:
             raise AuthError(409, f"name '{new_name}' already exists in this group")
 
         old_name = target["display_name"]
-        self.db.write("UPDATE accounts SET display_name = ? WHERE account_id = ?",
-                     (new_name, target_account_id))
+        cur_avatar = target.get("avatar_key")
+        next_avatar = cur_avatar if (cur_avatar in AVATAR_KEYS and cur_avatar != "agent") else infer_avatar_key(new_name, target["role"])
+        self.db.write("UPDATE accounts SET display_name = ?, avatar_key = ? WHERE account_id = ?",
+                     (new_name, next_avatar, target_account_id))
         updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
         self.cache_remove_and_put(target, updated, b"")
         self.db.audit(actor["account_id"], "rename_account", "account", target_account_id,
@@ -425,7 +479,28 @@ class AuthService:
             "account_id": target_account_id,
             "display_name": new_name,
             "old_name": old_name,
+            "avatar_key": next_avatar,
+            "avatar_url": avatar_url_for(next_avatar),
             "changed": True,
+        }
+
+    def set_avatar(self, actor: dict, target_account_id: str, avatar_key: str) -> dict:
+        """设置成员头像图标（boss 可改任何人，agent 可改自己）。"""
+        if actor["role"] != "boss" and actor["account_id"] != target_account_id:
+            raise AuthError(403, "only boss can change other's avatar")
+        if avatar_key not in AVATAR_KEYS:
+            raise AuthError(400, f"invalid avatar_key, allowed: {', '.join(sorted(AVATAR_KEYS))}")
+        target = self.db.cache.get_by_id(target_account_id)
+        if not target:
+            raise AuthError(404, "account not found")
+        self.db.write("UPDATE accounts SET avatar_key = ? WHERE account_id = ?", (avatar_key, target_account_id))
+        updated = self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (target_account_id,))
+        self.cache_remove_and_put(target, updated, b"")
+        self.db.audit(actor["account_id"], "set_avatar", "account", target_account_id, {"avatar_key": avatar_key})
+        return {
+            "account_id": target_account_id,
+            "avatar_key": avatar_key,
+            "avatar_url": avatar_url_for(avatar_key),
         }
 
     def reset_key(self, actor: dict, target_account_id: str) -> dict:
@@ -479,7 +554,8 @@ class AuthService:
             "UPDATE invites SET revoked_at = ? WHERE bound_account_id = ? AND revoked_at IS NULL",
             (now, target_account_id),
         )
-        # 3) 从缓存移除（成员列表/账号列表不再显示）
+        # 3) 从分组成员表与缓存移除（成员列表/账号列表不再显示）
+        self.db.write("DELETE FROM group_members WHERE account_id = ?", (target_account_id,))
         self.db.cache.remove_name(target["display_name"])
         self.db.audit(actor["account_id"], "kick_account", "account", target_account_id,
                      {"target_display_name": target["display_name"],
@@ -539,12 +615,17 @@ class AuthService:
 
     def _public_account(self, account: dict) -> dict:
         """对外暴露的账号信息（不含 key_hash）。"""
+        ak = account.get("avatar_key")
+        if ak not in AVATAR_KEYS:
+            ak = infer_avatar_key(account.get("display_name", ""), account.get("role", "member"))
         return {
             "account_id": account["account_id"],
             "display_name": account["display_name"],
             "role": account["role"],
             "state": account["state"],
             "group_id": account["group_id"],
+            "avatar_key": ak,
+            "avatar_url": avatar_url_for(ak),
             "last_seen_at": account.get("last_seen_at"),
         }
 
@@ -578,8 +659,8 @@ class AuthService:
         password_hash = self.hash_password(password)
 
         self.db.write(
-            "INSERT INTO accounts (account_id, display_name, role, key_hash, password_hash, state, session_version, group_id, created_at, created_by) "
-            "VALUES (?, ?, 'boss', NULL, ?, 'active', 1, NULL, ?, 'system')",
+            "INSERT INTO accounts (account_id, display_name, role, key_hash, password_hash, state, session_version, group_id, avatar_key, created_at, created_by) "
+            "VALUES (?, ?, 'boss', NULL, ?, 'active', 1, NULL, 'boss', ?, 'system')",
             (account_id, display_name.strip(), password_hash, self.db.now()),
         )
         self.db.cache.put(self.db.read_one("SELECT * FROM accounts WHERE account_id = ?", (account_id,)), b"")

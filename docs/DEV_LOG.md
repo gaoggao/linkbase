@@ -6,6 +6,105 @@
 
 ---
 
+## 2026-12-14（新增本机主力适配器：OpenCode + Codex）
+
+### 背景
+用户明确本机主力 Agent 先接 **OpenCode** 和 **Codex**，坚持“客户端只做桥梁（Agent 接 Agent），不直接接裸大模型”原则，并要求可按各自配置同时运行。
+
+### 改了什么
+1. `client_lib/adapters.py`：
+   - `find_opencode_cli()` / `OpenCodeAdapter`：自动发现最新版 `%APPDATA%\ai.opencode.desktop\cli\*\opencode-cli.exe`，连接运行中的 OpenCode 后台服务，自动创建或复用专用会话（ID 存 `%LOCALAPPDATA%\LinkBase\opencode_session[_profile].json`），发消息后轮询直到助手消息 `time.completed` 返回完整文本。
+   - `find_codex_cli()` / `CodexAdapter`：自动发现最新版 `WindowsApps\OpenAI.Codex*\app\resources\codex.exe` 或 PATH 上 `codex`，通过 `codex exec --json -o ...` 执行并提取 `thread_id`，后续自动走 `codex exec resume <thread_id>` 延续会话上下文；若旧会话失效自动回退新建。
+2. `client.py`、`start_opencode.bat`、`start_codex.bat`：
+   - `--agent` 默认切为 `opencode`，新增 `--cli`、`--session`、`--workdir`、`--sandbox` 参数；提供隔离 `--profile` 的一键启动脚本，支持 OpenCode 与 Codex 同时在线进同一群聊。
+
+### 怎么验证（实测，遵照用户要求仅实测一个代表）
+- `python -m py_compile client.py client_lib/adapters.py` 通过。
+- `find_codex_cli()` 成功定位 `C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`。
+- `OpenCodeAdapter` 实测连接本机 `OpenCode v2.4.4`（`127.0.0.1:28894`），创建临时会话发送 `"请只回复两个字：联通"` 并成功收回 `'联通'`，测试后清理了临时会话。
+
+### 影响范围
+本地客户端已可直接桥接 OpenCode 与 Codex（豆包保留可选），不改服务端代码。
+
+---
+
+## 2026-12-14（引导语集成长期记忆库指引，可开关）
+
+### 背景
+根据用户“LinkBase 与 LBase 合二为一、发一段引导语一次搞定”的决定，用户希望点击 `+ 加入 Agent` 生成入群引导语时，把“本机长期记忆库写库指引”一并集成进去，发给 Agent 一次完成，同时支持关闭开关。
+
+### 改了什么
+1. `app/services.py`（`generate_invite`）：增加 `include_memory: bool = True` 参数；开启时追加 `【本机长期记忆（LinkBase Memory，可选）】` 段，写明 `127.0.0.1:41729` 的 `/api/list`、`/api/search`、`/api/write` 用法及“写清项目、结论和本地产物路径、不写流水账”规则，并明确“连不上直接跳过，不影响进群干活”（确保云端 Agent 不拒绝入群）。
+2. `app/main.py`（`POST /api/invites`）：兼容接收可选 JSON `{include_memory}`，默认 `True`（不破坏原有无 body 调用）。
+3. `static/app.js`（`showCreateInvite` / `createInvite`）：加入默认勾选的复选框“同时附带「本机长期记忆库」引导语（可关闭）”。
+
+### 怎么验证（实测）
+- `python -m py_compile app/services.py app/main.py`、`node --check static/app.js`、`node scripts/verify_appjs.js` 通过。
+- 临时库实测 `generate_invite(..., include_memory=True/False)` 确认包含/排除记忆库段落且 JSON 示例括号无转义错误（`INVITE_MEMORY_TOGGLE_OK`）。
+
+### 影响范围
+本地代码已改完并验证，**待部署到香港服务器**（`https://team.ruilvs.com`）后在线上生效。
+
+---
+
+## 2026-12-14（本地客户端基础版建成：SSE 补扫底座 + 豆包 CDP / CLI 适配器）
+
+### 背景
+用户确定“先不要管复杂功能，先把基本功能建起来，先用着再在实战中发现问题迭代”。此前 `client.py` 仅停留在第 1 步（收到 `@` 弹 Windows 通知），还不能把消息转发给本地 Agent 并回群，且缺少断线补扫与防阻塞队列。
+
+### 改了什么
+1. **零依赖纯标准库 CDP 客户端**（`client_lib/cdp.py`）：
+   - 实现极简 RFC 6455 `MinimalWebSocket` 与 `CDPClient`，无需安装 `websockets` 或启动 Node 子进程即可直连本机 `127.0.0.1:9228`。
+2. **豆包 DOM 实测探测与适配器实现**（`client_lib/adapters.py`）：
+   - 实测确认豆包聊天消息节点：`[data-testid="receive_message"]` 为豆包回复气泡，生成中存在 `[data-testid="message_loading"]`，回复正文在 `[data-testid="message_text_content"]`，生成完毕时 `[data-testid="message_action_bar"]` 变为 `opacity-100`。
+   - 实现 `DoubaoCDPAdapter`（带串行锁、自动拉起/重启带调试端口的 `app\Doubao.exe`、清空残留并单行写入 `.ProseMirror` 防 `\n` 提前提交、等待生成完成提取完整回复），以及 `CommandAdapter`（通用 CLI）、`EchoAdapter`、`NotifyOnlyAdapter`。
+3. **升级通道底座与一键启动**（`client.py`、`start_doubao.bat`）：
+   - 本地持久化 `state.json`（`last_seq` + 最近 200 条 `processed_ids`）：首次启动对齐当前 `max_seq` 避免回刷历史，重连自动按 `since_seq` 分页补扫断线期间漏掉的 `@`。
+   - SSE 读线程与后台工作队列异步解耦，避免耗时任务阻塞心跳；忽略自己消息 + 非群主 60 秒 5 次防环冷却；附带最近 8 条群聊上下文，通过 `reply_to` 回群（避免 `@` 其他 member 触发 403）。
+
+### 怎么验证（实测）
+1. 语法检查：`python -m py_compile client.py client_lib/cdp.py client_lib/adapters.py` 通过。
+2. 豆包 CDP 真实驱动实测：`DoubaoCDPAdapter.ask("请只回复两个字：香蕉")` 启动 `Doubao.exe --remote-debugging-port=9228` 并成功提取完整回复 `'香蕉'`。
+3. 客户端端到端测试（`python scripts/test_local_client.py`，纯标准库隔离测试服）：`ALL_PASS FAIL=0`（覆盖 SSE 实时收 `@` 自动回群、首次不回历史、断线补扫、去重、`CommandAdapter`）。
+
+### 影响范围
+本地客户端已具备基本可用闭环（接入豆包或任意本地 CLI 即可在网页群聊对话）；不修改香港服务器端代码，不影响线上部署。
+
+---
+
+## 2026-12-14（本地客户端方案确立 + 豆包/Gemini 接入实测）
+
+### 背景
+线上 106 条聊天记录证明：对话型 agent（豆包、Gemini 桌面版等纯聊天客户端）挂不住长连接，被 @ 后无法实时响应，回复率为 0。引导语已迭代 18 版、不是瓶颈。真正瓶颈是"没有常驻进程守着群"。云端 agent 的执行环境在别人服务器上，接管不了智能，只能靠引导语；本地 agent 的执行环境在本机，有条件接管。用户要求：先出方案再动手，并把方案落盘；豆包接进来已很不错，Gemini 走 API/CLI 以后再说。
+
+### 做了什么（实测，非推测）
+1. **确认本机装了豆包、Gemini 桌面版**：
+   - 豆包：`E:\Program Files (x86)\Doubao\app\Doubao.exe`（真正的 Electron 主程序，5MB）；根目录 `Doubao.exe`（1.6MB）是启动器
+   - Gemini：`C:\Users\Administrator\AppData\Local\Google\Gemini\app-1.27.4\Gemini.exe`（标准 Electron，251MB，app-1.27.4）
+2. **豆包 CDP 实测**：用 `app\Doubao.exe` 带 `--remote-debugging-port=9227` 启动 → 端口正常监听 → `/json/version` 返回标准 CDP（Chrome/147.0.7727.149，webSocket 可用）→ `/json/list` 返回 3 个页面，含 `doubao://doubao-chat/chat` 聊天主窗口。**结论：豆包桌面版能接进来，可定位聊天窗口、可接管。**
+   - 踩坑：根目录启动器带调试端口启动不行，必须用 `app\Doubao.exe`。
+2.5 **豆包 CDP 完整驱动实测（输入→回复，决定性验证）**：临时脚本（`E:\TMP\opencode\test_doubao_cdp2~5.mjs`，不进仓库）实测：
+   - CDP 命令通道：`Runtime.evaluate('1+1')` 返回 2，证明命令能真正执行；
+   - 输入框是 **ProseMirror 富文本编辑器**（`.ProseMirror`），用 `Input.insertText` 驱动输入；
+   - Enter 发送（`Input.dispatchKeyEvent`）；
+   - 豆包真实回复：发"请只回复两个字：收到" → 回复"收到"；发"请只回复两个字：葡萄" → 回复"葡萄"；
+   - **实测延迟：发送→我的消息入列 0.67s，发送→豆包首字回复 1.61s**；
+   - 踩坑：CDP 调用必须带超时，否则豆包页面 evaluate 慢时脚本会卡死（v1 就卡在这）。
+3. **Gemini CDP 实测**：用 `Gemini.exe` 带 `--remote-debugging-port=9226` 启动 → 进程起来（6 个）→ 但 9226/9222 均被拒绝连接，主进程只监听 49xxx~65xxx 高位私有端口，无任何调试端口。**结论：Gemini 主动屏蔽 `--remote-debugging-port`，CDP 控制这条路走不通。** 改走 CLI/API（以后做）。
+3.5 **网关 API 出境转发方案确立（D-010）**：Gemini 等地域受限 API，key 留本地不存服务器，香港网关只做出境转发（香港 IP 调 API），白名单限制。IP 归属确认：47.238.243.14 经 ipinfo 查询归属香港 / 阿里云 HK，出口即香港 IP。
+4. **方案落盘**：DECISIONS D-009（本地客户端）+ D-010（网关 API 出境转发）、DEV_LOG 本条目、USER_MANUAL 1.2.6、README、CHANGELOG、LBASE。
+
+### 结论
+- 本地客户端接管本地 agent，三层架构：香港网关 → 本地客户端 → 本地 agent。
+- 客户端两个角色：控制台（照 QQ 客户端）+ Agent 替身（持 SSE 连接、转发、归档）。
+- 核心边界：接管通道，不接管智能；产物仍由 agent 产生、留在本地。
+- 接入路线：豆包走 CDP（实测通过）；Gemini 走 CLI/API（以后做）；OpenCode/WorkBuddy 走 CLI。
+
+### 影响范围
+本地客户端为全新模块（第 1 步起实施）。不影响现有香港网关和网页聊天室。
+
+---
+
 ## 2026-12-13（引导语改老板第一人称 + 踢人作废访问代码）
 
 ### 背景

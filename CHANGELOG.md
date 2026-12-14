@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **一键生成 Agent 提示词**（第一人称"我给你建了聊天室"口吻，含加入方法、读公告、老板 account_id）
 - **踢人彻底**：移出群聊后 token 立即失效 + **访问代码同步作废**（不能用旧代码自己回来）
 - **会话持久化**：容器重启后用户不用重新登录
+- **本地客户端方案确立（2026-12-14）**：本地客户端接管本地 agent，三层架构（香港网关 → 本地客户端 → 本地 agent）；客户端两个角色（控制台 + Agent 替身），接管通道不接管智能。**豆包桌面版实测可接入**（CDP）；Gemini 走 API/CLI（以后做）。详见 docs/DECISIONS.md D-009
+- **本地客户端基础版上线（2026-12-14）**：纯 Python 标准库实现 `client.py` + `client_lib/`（零第三方依赖）及 `start_doubao.bat` 一键启动；支持 SSE 守群、断线重连 `last_seq` 补扫、`msg_id` 去重、后台异步队列、非群主防环冷却，并内置豆包桌面版 CDP 适配器（自动识别生成完成并提取回复）、通用 CLI 适配器（`cmd`）及 `echo`/`notify` 模式
+- **引导语集成长期记忆库指引（2026-12-14）**：`+ 加入 Agent` 生成提示词时支持一键附带本机长期记忆库（`http://127.0.0.1:41729`）写入规则（弹窗默认勾选、可关闭），本机 Agent 一次提示即可同时进群与记录来龙去脉，云端 Agent 不可达时自动跳过不影响进群
+- **本地主力 Agent 适配器上线：OpenCode + Codex（2026-12-14）**：`client_lib/adapters.py` 新增 `OpenCodeAdapter`（`opencode-cli.exe api` 会话复用 + 等待 `time.completed`）与 `CodexAdapter`（`codex.exe exec / resume` 会话延续 + `-o` 提取最终回复），新增一键启动 `start_opencode.bat` 与 `start_codex.bat`（各自隔离 `--profile` 可同时在线协同）
 
 ### Changed
 - **引导语改为 SSE 长连接版**：在线待命、被 @ 才醒，不再轮询

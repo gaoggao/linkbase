@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g-doubao" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#g-doubao)"/>
+  <circle cx="32" cy="33" r="17" fill="#FFFFFF"/>
+  <path d="M19 22c2-4 7-6 13-6s11 2 13 6" fill="none" stroke="#E0F2FE" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="26" cy="31" r="2.6" fill="#1E3A8A"/>
+  <circle cx="38" cy="31" r="2.6" fill="#1E3A8A"/>
+  <path d="M26 38c2 2.8 10 2.8 12 0" fill="none" stroke="#2563EB" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

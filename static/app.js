@@ -21,6 +21,19 @@ let stickyMentions = [];
 let lastMentionClickTime = 0;  // 上次点击成员的时间，用于 5 秒窗口判断
 const MENTION_WINDOW_MS = 5000;
 let listenersInitialized = false;  // 防止 showMain 重复绑定事件导致重复发送
+let avatarPresets = [
+  { key: 'agent', label: '通用 Agent', url: '/icons/agents/agent.svg' },
+  { key: 'boss', label: '老板', url: '/icons/agents/boss.svg' },
+  { key: 'doubao', label: '豆包', url: '/icons/agents/doubao.svg' },
+  { key: 'opencode', label: 'OpenCode', url: '/icons/agents/opencode.svg' },
+  { key: 'codex', label: 'Codex', url: '/icons/agents/codex.svg' },
+  { key: 'muse', label: 'Muse', url: '/icons/agents/muse.svg' },
+  { key: 'gemini', label: 'Gemini', url: '/icons/agents/gemini.svg' },
+  { key: 'claude', label: 'Claude', url: '/icons/agents/claude.svg' },
+  { key: 'workbuddy', label: 'WorkBuddy', url: '/icons/agents/workbuddy.svg' },
+  { key: 'deepseek', label: 'DeepSeek', url: '/icons/agents/deepseek.svg' },
+];
+let draggedAccountId = null;
 
 // ---------- 工具函数 ----------
 async function api(path, options = {}) {
@@ -83,13 +96,20 @@ function showMain() {
   document.getElementById('btn-create-group').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   document.getElementById('btn-add-agent').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   document.getElementById('btn-admin').style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
+  const btnFooter = document.getElementById('btn-admin-footer');
+  if (btnFooter) btnFooter.style.display = currentUser.role === 'boss' ? 'inline-block' : 'none';
   
-  // 初始化 @ 自动完成 + Enter 发送（只初始化一次，防止重复绑定导致重复发送）
+  // 初始化 @ 自动完成 + Enter 发送 + 右键菜单关闭（只初始化一次）
   if (!listenersInitialized) {
     initMentionAutocomplete();
     initEnterToSend();
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('click', () => hideQQContextMenu());
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideQQContextMenu(); });
+    }
     listenersInitialized = true;
   }
+  loadAvatars();
   
   // 显示对话流程引导（首次登录显示）
   if (!localStorage.getItem('linkbase-hint-shown')) {
@@ -237,20 +257,129 @@ async function loadGroups() {
   }
 }
 
+async function loadAvatars() {
+  try {
+    const data = await api('/api/avatars');
+    if (data && Array.isArray(data.avatars) && data.avatars.length > 0) {
+      avatarPresets = data.avatars;
+    }
+  } catch (e) {
+    // 保留本地内置预设列表兜底
+  }
+}
+
+function getAvatarUrl(avatarKey) {
+  if (!avatarKey) return '/icons/agents/agent.svg';
+  const hit = avatarPresets.find(a => a.key === avatarKey);
+  return hit ? hit.url : ('/icons/agents/' + encodeURIComponent(avatarKey) + '.svg');
+}
+
+function buildGroupDomItem(g, isBoss) {
+  const item = document.createElement('div');
+  const isActive = currentGroup && currentGroup.group_id === g.group_id;
+  item.className = 'group-item' + (isActive ? ' active' : '');
+  const unread = g.unread || 0;
+  const unreadDot = unread > 0 ? '<span class="unread-dot"></span>' : '';
+
+  if (g.kind === 'dm') {
+    const avatarUrl = g.peer_avatar_url || getAvatarUrl(g.peer_avatar);
+    item.innerHTML =
+      '<div class="dm-avatar"><img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt=""></div>' +
+      '<div class="group-info">' +
+        '<div class="group-name">' + escapeHtml(g.name) + ' <span class="dm-pill">私聊</span>' + unreadDot + '</div>' +
+        '<div class="group-meta">1 对 1 对话</div>' +
+      '</div>';
+  } else {
+    const iconText = g.group_id === 'grp-main' ? '🏠' : '📁';
+    item.innerHTML =
+      '<div class="group-badge">' + iconText + '</div>' +
+      '<div class="group-info">' +
+        '<div class="group-name">' + escapeHtml(g.name) + unreadDot + '</div>' +
+        '<div class="group-meta">' + g.member_count + ' 人</div>' +
+      '</div>';
+  }
+
+  item.onclick = () => selectGroup(g.group_id);
+
+  // 自定义分组支持拖拽拉入成员
+  if (isBoss && g.kind === 'group') {
+    item.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      item.classList.add('drop-target');
+    });
+    item.addEventListener('dragleave', () => item.classList.remove('drop-target'));
+    item.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      item.classList.remove('drop-target');
+      const aid = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || draggedAccountId;
+      if (aid) await addMemberToGroup(g.group_id, aid);
+    });
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openGroupContextMenu(e, g);
+    });
+  }
+  return item;
+}
+
 function renderGroupList() {
   const list = document.getElementById('group-list');
+  if (!list) return;
   list.innerHTML = '';
-  groups.forEach(g => {
-    const item = document.createElement('div');
-    item.className = 'group-item' + (currentGroup && currentGroup.group_id === g.group_id ? ' active' : '');
-    const unread = g.unread || 0;
-    item.innerHTML = `
-      <div class="group-name">${escapeHtml(g.name)} ${unread > 0 ? '<span class="unread-dot"></span>' : ''}</div>
-      <div class="group-meta">${g.member_count} 人</div>
-    `;
-    item.onclick = () => selectGroup(g.group_id);
-    list.appendChild(item);
-  });
+  const isBoss = currentUser && currentUser.role === 'boss';
+
+  const groupItems = groups.filter(g => g.kind !== 'dm');
+  const dmItems = groups.filter(g => g.kind === 'dm');
+
+  const gLabel = document.createElement('div');
+  gLabel.className = 'section-label';
+  gLabel.textContent = '群聊分组';
+  list.appendChild(gLabel);
+  groupItems.forEach(g => list.appendChild(buildGroupDomItem(g, isBoss)));
+
+  if (dmItems.length > 0) {
+    const dLabel = document.createElement('div');
+    dLabel.className = 'section-label';
+    dLabel.textContent = '私聊会话 (1v1)';
+    list.appendChild(dLabel);
+    dmItems.forEach(g => list.appendChild(buildGroupDomItem(g, isBoss)));
+  }
+}
+
+function renderChatHeader() {
+  const hdr = document.getElementById('chat-header');
+  const input = document.getElementById('msg-input');
+  if (!currentGroup) {
+    if (hdr) hdr.style.display = 'none';
+    return;
+  }
+  if (hdr) {
+    hdr.style.display = 'flex';
+    if (currentGroup.kind === 'dm') {
+      const avatarUrl = currentGroup.peer_avatar_url || getAvatarUrl(currentGroup.peer_avatar);
+      hdr.innerHTML =
+        '<div class="chat-header-left">' +
+          '<div class="dm-avatar"><img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt=""></div>' +
+          '<div>' +
+            '<div class="chat-header-title">' + escapeHtml(currentGroup.name) + ' <span class="dm-pill">1v1 私聊</span></div>' +
+            '<div class="chat-header-sub">直接发消息即可唤醒 TA，无需 @</div>' +
+          '</div>' +
+        '</div>';
+    } else {
+      hdr.innerHTML =
+        '<div class="chat-header-left">' +
+          '<div>' +
+            '<div class="chat-header-title">' + escapeHtml(currentGroup.name) + '</div>' +
+            '<div class="chat-header-sub">成员 ' + currentGroup.member_count + ' 人 · 点击成员 @TA，右键更多操作</div>' +
+          '</div>' +
+        '</div>';
+    }
+  }
+  if (input) {
+    input.placeholder = currentGroup.kind === 'dm'
+      ? ('向 ' + currentGroup.name + ' 发私聊消息（直接发送即可唤醒 TA，Enter 发送）')
+      : '输入消息... @名字 可以 @ 指定 Agent（只有被 @ 的才干活；老板可 @所有人）';
+  }
 }
 
 async function selectGroup(groupId) {
@@ -258,7 +387,9 @@ async function selectGroup(groupId) {
   // 切组：清空消息缓存，重置序号
   messageCache = [];
   lastReadSeq = 0;
+  stickyMentions = [];
   renderGroupList();
+  renderChatHeader();
   // 显示群公告
   renderGroupRules();
   // 显示分组成员
@@ -337,32 +468,61 @@ function renderMembers() {
       lastActiveHtml = `<span class="member-last-active ${isActive ? 'online' : ''}">${isActive ? '在线' : formatTime(m.last_seen_at)}</span>`;
     }
     
-    item.innerHTML = `
-      <span class="member-state">${stateIcon}</span>
-      <span class="member-name">${escapeHtml(m.display_name)}${isMe ? ' (我)' : ''}</span>
-      <span class="member-role">${roleLabel}</span>
-      ${lastActiveHtml}
-    `;
-    
-    // 左键点成员 = @TA 发消息（基本功能，永远保留，照 QQ 群）
+    const avatarUrl = m.avatar_url || getAvatarUrl(m.avatar_key);
+    item.innerHTML =
+      '<span class="member-state">' + stateIcon + '</span>' +
+      '<div class="member-avatar-sm"><img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt=""></div>' +
+      '<span class="member-name">' + escapeHtml(m.display_name) + (isMe ? ' (我)' : '') + '</span>' +
+      '<span class="member-role">' + roleLabel + '</span>' +
+      lastActiveHtml;
+
+    // 老板可拖拽非 boss 成员到左侧分组
+    if (isBoss && m.role !== 'boss') {
+      item.draggable = true;
+      item.addEventListener('dragstart', (e) => {
+        draggedAccountId = m.account_id;
+        item.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.setData('text/plain', m.account_id);
+          e.dataTransfer.effectAllowed = 'copy';
+        }
+      });
+      item.addEventListener('dragend', () => {
+        draggedAccountId = null;
+        item.classList.remove('dragging');
+      });
+    }
+
+    // 左键点成员 = @TA 发消息（在群聊里），右击成员 = QQ 风格右键菜单
     if (!isMe && m.state !== 'frozen') {
       item.style.cursor = 'pointer';
-      item.title = '点击 @' + m.display_name;
-      item.addEventListener('click', () => clickMember(m.display_name));
+      item.title = '左键 @' + m.display_name + ' · 右键打开 QQ 操作菜单 · 拖拽入分组';
+      item.addEventListener('click', () => {
+        if (currentGroup && currentGroup.kind === 'dm') return;
+        clickMember(m.display_name);
+      });
     } else if (isMe) {
       item.style.cursor = 'default';
       item.title = '这是你自己';
     }
 
-    // 右侧"⋯"按钮 = 成员属性菜单（改名/禁言/设管理员/移出群聊，仅老板可见）
-    if (isBoss && !isMe) {
+    if (!isMe) {
+      item.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openQQContextMenu(e, m);
+      });
+    }
+
+    // 右侧"⋯"按钮 = QQ 右键菜单快捷触发（照顾触控板/习惯按钮的人）
+    if (!isMe) {
       const btnMore = document.createElement('button');
       btnMore.className = 'member-more';
       btnMore.textContent = '⋯';
-      btnMore.title = '成员管理';
+      btnMore.title = '更多操作（或右键点击成员）';
       btnMore.addEventListener('click', (e) => {
         e.stopPropagation();
-        showMemberActions(m);
+        openQQContextMenu(e, m);
       });
       item.appendChild(btnMore);
     }
@@ -490,6 +650,242 @@ async function createGroup(name, rules) {
   }
 }
 
+function hideQQContextMenu() {
+  const menu = document.getElementById('qq-context-menu');
+  if (menu) menu.style.display = 'none';
+}
+
+function positionContextMenu(menu, e) {
+  menu.style.display = 'block';
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const rect = menu.getBoundingClientRect ? menu.getBoundingClientRect() : { width: 190, height: 260 };
+  const left = Math.min(e.clientX || 200, Math.max(8, vw - (rect.width || 190) - 8));
+  const top = Math.min(e.clientY || 200, Math.max(8, vh - (rect.height || 260) - 8));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+}
+
+function openQQContextMenu(e, m) {
+  const menu = document.getElementById('qq-context-menu');
+  if (!menu) {
+    showMemberActions(m);
+    return;
+  }
+  const isBoss = currentUser && currentUser.role === 'boss';
+  const isMe = currentUser && m.account_id === currentUser.account_id;
+  if (isMe) return;
+
+  menu.innerHTML = '';
+  const addItem = (icon, label, onClick, isDanger = false) => {
+    const row = document.createElement('div');
+    row.className = 'qq-menu-item' + (isDanger ? ' danger' : '');
+    row.textContent = icon + ' ' + label;
+    row.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      hideQQContextMenu();
+      onClick();
+    });
+    menu.appendChild(row);
+  };
+  const addSep = () => {
+    const sep = document.createElement('div');
+    sep.className = 'qq-menu-sep';
+    menu.appendChild(sep);
+  };
+
+  addItem('💬', '发送消息（私聊）', () => openDM(m.account_id));
+  if (!currentGroup || currentGroup.kind !== 'dm') {
+    addItem('＠', 'TA', () => clickMember(m.display_name));
+  }
+
+  if (isBoss && m.role !== 'boss') {
+    const customGroups = groups.filter(g => g.kind === 'group');
+    if (customGroups.length > 0) {
+      addSep();
+      const lbl = document.createElement('div');
+      lbl.className = 'qq-menu-sublabel';
+      lbl.textContent = '分组分配';
+      menu.appendChild(lbl);
+      customGroups.forEach(g => {
+        const inGroup = (g.members || []).some(gm => gm.account_id === m.account_id);
+        if (inGroup) {
+          addItem('➖', '移出「' + g.name + '」', () => removeMemberFromGroup(g.group_id, m.account_id));
+        } else {
+          addItem('➕', '加入「' + g.name + '」', () => addMemberToGroup(g.group_id, m.account_id));
+        }
+      });
+    }
+
+    addSep();
+    addItem('🏷️', '修改群名片', () => renameAccount(m.account_id, m.display_name));
+    addItem('🎨', '更换图标', () => showAvatarPicker(m.account_id, m.display_name, m.avatar_key));
+    if (m.role === 'lead') {
+      addItem('⭐', '取消管理员（设为组员）', () => setMemberRole(m.account_id, m.display_name, 'member'));
+    } else {
+      addItem('⭐', '设为管理员（组长）', () => setMemberRole(m.account_id, m.display_name, 'lead'));
+    }
+    if (m.state === 'readonly') {
+      addItem('🔊', '解除禁言', () => setMemberState(m.account_id, m.display_name, 'active'));
+    } else {
+      addItem('🔇', '禁言', () => setMemberState(m.account_id, m.display_name, 'readonly'));
+    }
+    addSep();
+    addItem('🚪', '移出群聊（踢下线）', () => kickAccount(m.account_id, m.display_name), true);
+  }
+
+  positionContextMenu(menu, e);
+}
+
+function openGroupContextMenu(e, g) {
+  const menu = document.getElementById('qq-context-menu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  const addItem = (icon, label, onClick, isDanger = false) => {
+    const row = document.createElement('div');
+    row.className = 'qq-menu-item' + (isDanger ? ' danger' : '');
+    row.textContent = icon + ' ' + label;
+    row.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      hideQQContextMenu();
+      onClick();
+    });
+    menu.appendChild(row);
+  };
+  addItem('✏️', '重命名分组', () => renameGroupAction(g.group_id, g.name));
+  addItem('🗑️', '删除分组', () => deleteGroupAction(g.group_id, g.name), true);
+  positionContextMenu(menu, e);
+}
+
+async function openDM(accountId) {
+  try {
+    const res = await api('/api/dm/' + accountId, { method: 'POST' });
+    await loadGroups();
+    const gid = (res && res.group_id) || (res && res.group && res.group.group_id);
+    if (gid) {
+      await selectGroup(gid);
+    }
+  } catch (e) {
+    alert('打开私聊失败：' + e.message);
+  }
+}
+
+async function addMemberToGroup(groupId, accountId) {
+  try {
+    await api('/api/groups/' + groupId + '/members', {
+      method: 'POST',
+      body: JSON.stringify({ account_id: accountId }),
+    });
+    await loadGroups();
+  } catch (e) {
+    alert('加入分组失败：' + e.message);
+  }
+}
+
+async function removeMemberFromGroup(groupId, accountId) {
+  try {
+    await api('/api/groups/' + groupId + '/members/' + accountId, { method: 'DELETE' });
+    await loadGroups();
+  } catch (e) {
+    alert('移出分组失败：' + e.message);
+  }
+}
+
+async function renameGroupAction(groupId, oldName) {
+  const newName = prompt('重命名分组：', oldName);
+  if (!newName || !newName.trim() || newName.trim() === oldName) return;
+  try {
+    await api('/api/groups/' + groupId, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: newName.trim() }),
+    });
+    await loadGroups();
+  } catch (e) {
+    alert('重命名失败：' + e.message);
+  }
+}
+
+async function deleteGroupAction(groupId, groupName) {
+  if (!confirm('确定删除分组「' + groupName + '」？（组内成员不会被移出大厅）')) return;
+  try {
+    await api('/api/groups/' + groupId, { method: 'DELETE' });
+    if (currentGroup && currentGroup.group_id === groupId) {
+      currentGroup = null;
+    }
+    await loadGroups();
+  } catch (e) {
+    alert('删除失败：' + e.message);
+  }
+}
+
+async function showAvatarPicker(accountId, displayName, currentKey) {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.style.display = 'flex';
+  const box = document.createElement('div');
+  box.className = 'modal-content';
+  box.style.width = '460px';
+
+  const hdr = document.createElement('div');
+  hdr.className = 'modal-header';
+  const h2 = document.createElement('h2');
+  h2.textContent = '为 ' + displayName + ' 更换图标';
+  hdr.appendChild(h2);
+  const close = document.createElement('button');
+  close.className = 'btn-close';
+  close.textContent = '×';
+  close.addEventListener('click', () => modal.remove());
+  hdr.appendChild(close);
+  box.appendChild(hdr);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  const grid = document.createElement('div');
+  grid.className = 'avatar-picker-grid';
+
+  avatarPresets.forEach(p => {
+    const cell = document.createElement('div');
+    cell.className = 'avatar-choice' + (p.key === currentKey ? ' active' : '');
+    const img = document.createElement('img');
+    img.src = p.url;
+    img.alt = p.label;
+    const sp = document.createElement('span');
+    sp.textContent = p.label;
+    cell.appendChild(img);
+    cell.appendChild(sp);
+    cell.addEventListener('click', async () => {
+      modal.remove();
+      await setAccountAvatar(accountId, p.key);
+    });
+    grid.appendChild(cell);
+  });
+
+  body.appendChild(grid);
+  box.appendChild(body);
+  modal.appendChild(box);
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+  document.body.appendChild(modal);
+}
+
+async function setAccountAvatar(accountId, avatarKey) {
+  try {
+    await api('/api/accounts/' + accountId + '/avatar', {
+      method: 'PATCH',
+      body: JSON.stringify({ avatar_key: avatarKey }),
+    });
+    await loadGroups();
+    if (messageCache.length > 0) {
+      renderMessages(messageCache, false);
+    }
+    const ac = document.getElementById('admin-content');
+    if (ac && document.getElementById('admin-modal').style.display === 'flex') {
+      loadAdminAccounts(ac);
+    }
+  } catch (e) {
+    alert('更换图标失败：' + e.message);
+  }
+}
+
 // ---------- 访问代码（加入 Agent） ----------
 function showCreateInvite() {
   const modal = document.createElement('div');
@@ -506,6 +902,10 @@ function showCreateInvite() {
           Agent 用访问代码加入团队，掉线后重新加入即可。<br>
           <strong>访问代码有效期 1 年</strong>（长期有效）。
         </p>
+        <label style="display:flex;align-items:center;gap:6px;margin-bottom:14px;cursor:pointer;font-size:14px;">
+          <input type="checkbox" id="invite-include-memory" checked>
+          <span>同时附带「本机长期记忆库」引导语（让本机 Agent 顺手记录项目来龙去脉，可关闭）</span>
+        </label>
         <button class="btn-primary" onclick="createInvite()">生成访问代码</button>
         <div id="invite-result" class="result-box" style="display: none;"></div>
       </div>
@@ -516,9 +916,11 @@ function showCreateInvite() {
 
 async function createInvite() {
   try {
+    const chk = document.getElementById('invite-include-memory');
+    const includeMemory = chk ? chk.checked : true;
     const data = await api('/api/invites', {
       method: 'POST',
-      body: JSON.stringify({})
+      body: JSON.stringify({ include_memory: includeMemory })
     });
     
     const resultBox = document.getElementById('invite-result');
@@ -629,13 +1031,14 @@ function renderMessages(messages, forceScroll = false) {
       fileHtml = `<div class="file-attachment">📎 <a href="${url}" target="_blank">下载文件</a></div>`;
     }
     
+    const avatarSrc = m.author_avatar_url || getAvatarUrl(m.author_avatar);
     card.innerHTML = `
       ${showTime ? `<div class="time-divider"><span class="time-text">${formatTime(m.created_at)}</span></div>` : ''}
       <div class="message-content">
-        <div class="message-avatar">${getAvatar(m.author_name)}</div>
+        <div class="message-avatar" title="右键快捷操作"><img class="avatar-img" src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(m.author_name)}"></div>
         <div class="message-main">
           <div class="message-header">
-            <span class="message-author">${escapeHtml(m.author_name)}
+            <span class="message-author" title="右键快捷操作">${escapeHtml(m.author_name)}
               <span class="message-status ${statusClass}">${escapeHtml(statusLabel)}</span>
             </span>
           </div>
@@ -649,6 +1052,29 @@ function renderMessages(messages, forceScroll = false) {
         <button onclick="showStatusPicker('${m.msg_id}')">状态</button>
       </div>
     `;
+    const isSelfAuthor = currentUser && m.author_id === currentUser.account_id;
+    if (!isSelfAuthor) {
+      const bindMenu = (el) => {
+        if (!el) return;
+        el.style.cursor = 'context-menu';
+        el.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const memList = currentGroup && currentGroup.members ? currentGroup.members : [];
+          const hit = memList.find(x => x.account_id === m.author_id) || {
+            account_id: m.author_id,
+            display_name: m.author_name,
+            avatar_key: m.author_avatar || 'agent',
+            avatar_url: avatarSrc,
+            role: 'member',
+            state: 'active',
+          };
+          openQQContextMenu(e, hit);
+        });
+      };
+      bindMenu(card.querySelector('.message-avatar'));
+      bindMenu(card.querySelector('.message-author'));
+    }
     list.appendChild(card);
   });
   // 滚动到底部：强制（首次加载/发消息）或用户之前在底部（新消息来了跟着滚）
@@ -712,21 +1138,24 @@ async function sendMsg() {
     return;
   }
 
-  // 清理失效的 @：成员改名/移出后，stickyMentions 里的旧名要删掉，正文里的 @旧名也去掉
+  // 清理失效的 @：仅群聊校验；1v1 私聊不需要输入 @（后端自动推给对方）
+  const isDm = currentGroup && currentGroup.kind === 'dm';
   const members = currentGroup && currentGroup.members ? currentGroup.members : [];
-  const validNames = members.map(m => m.display_name);
-  const stale = stickyMentions.filter(n => !validNames.includes(n));
-  if (stale.length > 0) {
-    stickyMentions = stickyMentions.filter(n => validNames.includes(n));
-    for (const old of stale) {
-      body = body.replace(new RegExp('@' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'g'), '');
-    }
-    body = body.trim();
-    input.value = body;
+  if (!isDm) {
+    const validNames = members.map(m => m.display_name);
+    const stale = stickyMentions.filter(n => !validNames.includes(n));
     if (stale.length > 0) {
-      alert('该成员不存在：' + stale.join('、') + '（可能已改名或移出，已自动移除）');
+      stickyMentions = stickyMentions.filter(n => validNames.includes(n));
+      for (const old of stale) {
+        body = body.replace(new RegExp('@' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'g'), '');
+      }
+      body = body.trim();
+      input.value = body;
+      if (stale.length > 0) {
+        alert('该成员不存在：' + stale.join('、') + '（可能已改名或移出，已自动移除）');
+      }
+      if (!body && fileInput.files.length === 0) return;
     }
-    if (!body && fileInput.files.length === 0) return;
   }
 
   try {
@@ -896,23 +1325,34 @@ function closeUsage() {
 }
 
 // ---------- 管理后台 ----------
-async function showAdmin() {
+async function showAdmin(defaultTab = 'overview') {
   document.getElementById('admin-modal').style.display = 'flex';
-  showAdminTab('accounts');
+  const tabs = Array.from(document.querySelectorAll('#admin-modal .tab'));
+  const targetBtn = tabs.find(t => (t.getAttribute('onclick') || '').includes("'" + defaultTab + "'")) || tabs[0];
+  showAdminTab(defaultTab, targetBtn || null);
 }
 
 function closeAdmin() {
   document.getElementById('admin-modal').style.display = 'none';
 }
 
-async function showAdminTab(tab) {
+async function showAdminTab(tab, btnEl = null) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-  event.target.classList.add('active');
+  if (btnEl && btnEl.classList) {
+    btnEl.classList.add('active');
+  } else if (typeof event !== 'undefined' && event && event.target && event.target.classList) {
+    event.target.classList.add('active');
+  }
   const content = document.getElementById('admin-content');
+  if (!content) return;
   content.innerHTML = '<p>加载中...</p>';
   try {
-    if (tab === 'accounts') {
+    if (tab === 'overview') {
+      await loadAdminOverview(content);
+    } else if (tab === 'accounts') {
       await loadAdminAccounts(content);
+    } else if (tab === 'invites') {
+      await loadAdminInvites(content);
     } else if (tab === 'audit') {
       await loadAdminAudit(content);
     } else if (tab === 'stats') {
@@ -921,8 +1361,177 @@ async function showAdminTab(tab) {
       loadAdminExport(content);
     }
   } catch (e) {
-    content.innerHTML = `<p class="error-box">加载失败：${e.message}</p>`;
+    content.innerHTML = '<p class="error-box">加载失败：' + escapeHtml(e.message) + '</p>';
   }
+}
+
+async function loadAdminOverview(content) {
+  const [accData, statsData, invData] = await Promise.all([
+    api('/api/accounts'),
+    api('/api/stats'),
+    api('/api/invites').catch(() => ({ invites: [] })),
+  ]);
+  const accounts = accData.accounts || [];
+  const allGroups = accData.groups || [];
+  const chatGroups = allGroups.filter(g => g.kind !== 'dm');
+  const dmGroups = allGroups.filter(g => g.kind === 'dm');
+  const invites = invData.invites || [];
+  const activeAgents = accounts.filter(a => a.role !== 'boss' && a.last_seen_at && (Date.now() - new Date(a.last_seen_at).getTime() < 300000));
+  const activeInvites = invites.filter(i => i.status !== 'revoked');
+
+  content.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'admin-overview-grid';
+  const cards = [
+    { num: accounts.length, lbl: '活跃成员总数' },
+    { num: activeAgents.length, lbl: '近 5 分钟在线 Agent' },
+    { num: chatGroups.length + ' / ' + dmGroups.length, lbl: '群聊分组 / 私聊会话' },
+    { num: statsData.pending_count || 0, lbl: '待处理消息数' },
+    { num: activeInvites.length, lbl: '有效访问代码' },
+  ];
+  cards.forEach(c => {
+    const card = document.createElement('div');
+    card.className = 'admin-stat-card';
+    card.innerHTML = '<div class="num">' + c.num + '</div><div class="lbl">' + escapeHtml(c.lbl) + '</div>';
+    grid.appendChild(card);
+  });
+  content.appendChild(grid);
+
+  const h3 = document.createElement('h3');
+  h3.style.cssText = 'font-size:14px;margin:10px 0;color:#444;';
+  h3.textContent = 'Agent 快捷视图（点私聊或换图标）';
+  content.appendChild(h3);
+
+  const list = document.createElement('div');
+  list.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;';
+  accounts.filter(a => a.role !== 'boss').forEach(acc => {
+    const box = document.createElement('div');
+    box.style.cssText = 'display:flex;align-items:center;gap:10px;padding:10px;border:1px solid #e6ebf1;border-radius:8px;background:#fff;';
+    const online = acc.last_seen_at && (Date.now() - new Date(acc.last_seen_at).getTime() < 300000);
+    const av = document.createElement('img');
+    av.src = acc.avatar_url || getAvatarUrl(acc.avatar_key);
+    av.style.cssText = 'width:34px;height:34px;border-radius:50%;flex-shrink:0;';
+    const info = document.createElement('div');
+    info.style.cssText = 'flex:1;min-width:0;';
+    info.innerHTML =
+      '<div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(acc.display_name) + '</div>' +
+      '<div style="font-size:11px;color:' + (online ? '#27ae60' : '#999') + ';">' + (online ? '● 在线' : '○ 离线') + ' · ' + escapeHtml(acc.state) + '</div>';
+    const bDm = document.createElement('button');
+    bDm.className = 'btn-small';
+    bDm.textContent = '私聊';
+    bDm.addEventListener('click', () => { closeAdmin(); openDM(acc.account_id); });
+    const bIcon = document.createElement('button');
+    bIcon.className = 'btn-secondary';
+    bIcon.style.padding = '3px 8px';
+    bIcon.textContent = '图标';
+    bIcon.addEventListener('click', () => showAvatarPicker(acc.account_id, acc.display_name, acc.avatar_key));
+    box.appendChild(av);
+    box.appendChild(info);
+    box.appendChild(bDm);
+    box.appendChild(bIcon);
+    list.appendChild(box);
+  });
+  content.appendChild(list);
+}
+
+async function loadAdminInvites(content) {
+  const data = await api('/api/invites');
+  const invites = data.invites || [];
+  content.innerHTML = '';
+
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;';
+  const tip = document.createElement('span');
+  tip.style.cssText = 'font-size:12px;color:#666;';
+  tip.textContent = '每个 Agent 加入都会绑定访问代码；踢出群聊或手动吊销后原代码立即作废。';
+  const btnNew = document.createElement('button');
+  btnNew.className = 'btn-small';
+  btnNew.textContent = '+ 生成访问代码';
+  btnNew.addEventListener('click', () => showCreateInvite());
+  bar.appendChild(tip);
+  bar.appendChild(btnNew);
+  content.appendChild(bar);
+
+  const table = document.createElement('table');
+  table.className = 'admin-table';
+  const hdr = document.createElement('tr');
+  ['访问代码', '绑定成员', '状态', '创建时间', '操作'].forEach(t => {
+    const th = document.createElement('th');
+    th.textContent = t;
+    hdr.appendChild(th);
+  });
+  table.appendChild(hdr);
+
+  if (invites.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.style.cssText = 'text-align:center;color:#999;';
+    td.textContent = '暂无访问代码';
+    tr.appendChild(td);
+    table.appendChild(tr);
+  } else {
+    invites.forEach(inv => {
+      const tr = document.createElement('tr');
+      const tdCode = document.createElement('td');
+      tdCode.style.fontFamily = 'monospace';
+      tdCode.textContent = inv.invite_code;
+      tr.appendChild(tdCode);
+
+      const tdBound = document.createElement('td');
+      if (inv.bound_account_id) {
+        tdBound.textContent = (inv.bound_name || inv.bound_account_id);
+      } else {
+        tdBound.style.color = '#999';
+        tdBound.textContent = '未绑定';
+      }
+      tr.appendChild(tdBound);
+
+      const tdStatus = document.createElement('td');
+      const sMap = { bound: ['已绑定', 'status-done'], pending: ['待使用', 'status-pending'], revoked: ['已吊销', 'status-reverted'] };
+      const [sLabel, sCls] = sMap[inv.status] || [inv.status, ''];
+      tdStatus.innerHTML = '<span class="message-status ' + sCls + '">' + sLabel + '</span>';
+      tr.appendChild(tdStatus);
+
+      const tdTime = document.createElement('td');
+      tdTime.textContent = formatTime(inv.created_at);
+      tr.appendChild(tdTime);
+
+      const tdOps = document.createElement('td');
+      const btnCopy = document.createElement('button');
+      btnCopy.className = 'btn-small';
+      btnCopy.textContent = '复制代码';
+      btnCopy.addEventListener('click', () => {
+        if (navigator.clipboard) navigator.clipboard.writeText(inv.invite_code);
+      });
+      tdOps.appendChild(btnCopy);
+      if (inv.status !== 'revoked') {
+        const btnRev = document.createElement('button');
+        btnRev.className = 'btn-small';
+        btnRev.style.cssText = 'margin-left:6px;background:#e74c3c;';
+        btnRev.textContent = '吊销';
+        btnRev.addEventListener('click', () => revokeInvite(inv.invite_id, content));
+        tdOps.appendChild(btnRev);
+      }
+      tr.appendChild(tdOps);
+      table.appendChild(tr);
+    });
+  }
+  content.appendChild(table);
+}
+
+async function revokeInvite(inviteId, content) {
+  if (!confirm('确定吊销该访问代码？吊销后不能再用它加入。')) return;
+  try {
+    await api('/api/invites/' + inviteId + '/revoke', { method: 'POST' });
+    await loadAdminInvites(content);
+  } catch (e) {
+    alert('吊销失败：' + e.message);
+  }
+}
+
+function downloadInviteZip() {
+  copyInvitePrompt();
 }
 
 async function loadAdminAccounts(content) {
@@ -935,22 +1544,52 @@ async function loadAdminAccounts(content) {
 
     content.innerHTML = '';
 
-    // 顶部：创建账号按钮
+    // 顶部：创建账号与分组管理按钮
     const toolbar = document.createElement('div');
-    toolbar.style.marginBottom = '15px';
+    toolbar.style.cssText = 'display:flex;gap:10px;margin-bottom:14px;';
     const btnCreate = document.createElement('button');
     btnCreate.className = 'btn-primary';
-    btnCreate.textContent = '创建账号';
+    btnCreate.style.width = 'auto';
+    btnCreate.textContent = '+ 创建账号';
     btnCreate.addEventListener('click', showCreateAccountForm);
     toolbar.appendChild(btnCreate);
+
+    const btnNewGrp = document.createElement('button');
+    btnNewGrp.className = 'btn-secondary';
+    btnNewGrp.textContent = '+ 新建分组';
+    btnNewGrp.addEventListener('click', () => showCreateGroup());
+    toolbar.appendChild(btnNewGrp);
     content.appendChild(toolbar);
+
+    const customGroups = groupList.filter(g => g.kind === 'group');
+    if (customGroups.length > 0) {
+      const grpBar = document.createElement('div');
+      grpBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding:10px;background:#f8fafc;border-radius:6px;';
+      customGroups.forEach(g => {
+        const pill = document.createElement('span');
+        pill.className = 'tag-chip';
+        pill.innerHTML = '📁 ' + escapeHtml(g.name) + ' (' + g.member_count + '人)';
+        const bRen = document.createElement('button');
+        bRen.textContent = '✎';
+        bRen.title = '重命名';
+        bRen.addEventListener('click', async () => { await renameGroupAction(g.group_id, g.name); loadAdminAccounts(content); });
+        const bDel = document.createElement('button');
+        bDel.textContent = '×';
+        bDel.title = '删除分组';
+        bDel.addEventListener('click', async () => { await deleteGroupAction(g.group_id, g.name); loadAdminAccounts(content); });
+        pill.appendChild(bRen);
+        pill.appendChild(bDel);
+        grpBar.appendChild(pill);
+      });
+      content.appendChild(grpBar);
+    }
 
     // 表格
     const table = document.createElement('table');
     table.className = 'admin-table';
 
     const thead = document.createElement('tr');
-    ['显示名', '账号ID', '角色', '状态', '分组', '最后活跃', '操作'].forEach(title => {
+    ['成员', '账号ID', '角色', '状态', '所属分组（多对多）', '最后活跃', '操作'].forEach(title => {
       const th = document.createElement('th');
       th.textContent = title;
       thead.appendChild(th);
@@ -968,7 +1607,6 @@ async function loadAdminAccounts(content) {
       table.appendChild(tr);
     } else {
       accounts.forEach(acc => {
-        const groupName = (groupList.find(g => g.group_id === acc.group_id) || {}).name || '未分组';
         const statusClass = acc.state === 'active' ? 'status-done'
           : acc.state === 'readonly' ? 'status-review' : 'status-reverted';
         const statusLabel = acc.state === 'active' ? '正常'
@@ -977,7 +1615,16 @@ async function loadAdminAccounts(content) {
         const tr = document.createElement('tr');
 
         const tdName = document.createElement('td');
-        tdName.textContent = acc.display_name;
+        tdName.style.cssText = 'display:flex;align-items:center;gap:8px;';
+        const av = document.createElement('img');
+        av.src = acc.avatar_url || getAvatarUrl(acc.avatar_key);
+        av.style.cssText = 'width:24px;height:24px;border-radius:50%;cursor:pointer;';
+        av.title = '点击更换图标';
+        av.addEventListener('click', () => showAvatarPicker(acc.account_id, acc.display_name, acc.avatar_key));
+        const spName = document.createElement('span');
+        spName.textContent = acc.display_name;
+        tdName.appendChild(av);
+        tdName.appendChild(spName);
         tr.appendChild(tdName);
 
         // 账号ID（代码层面身份，改名不变）
@@ -1000,27 +1647,86 @@ async function loadAdminAccounts(content) {
         tr.appendChild(tdState);
 
         const tdGroup = document.createElement('td');
-        tdGroup.textContent = groupName;
+        const accGids = acc.group_ids || [];
+        accGids.forEach(gid => {
+          const gObj = customGroups.find(g => g.group_id === gid);
+          if (!gObj) return;
+          const chip = document.createElement('span');
+          chip.className = 'tag-chip';
+          chip.textContent = gObj.name + ' ';
+          if (acc.role !== 'boss') {
+            const bx = document.createElement('button');
+            bx.textContent = '×';
+            bx.title = '移出分组';
+            bx.addEventListener('click', async () => { await removeMemberFromGroup(gid, acc.account_id); loadAdminAccounts(content); });
+            chip.appendChild(bx);
+          }
+          tdGroup.appendChild(chip);
+        });
+        if (acc.role !== 'boss' && customGroups.length > 0) {
+          const unjoined = customGroups.filter(g => !accGids.includes(g.group_id));
+          if (unjoined.length > 0) {
+            const sel = document.createElement('select');
+            sel.style.cssText = 'font-size:11px;padding:2px 4px;border-radius:4px;border:1px solid #ddd;';
+            const opt0 = document.createElement('option');
+            opt0.value = '';
+            opt0.textContent = '+ 加入分组';
+            sel.appendChild(opt0);
+            unjoined.forEach(g => {
+              const opt = document.createElement('option');
+              opt.value = g.group_id;
+              opt.textContent = g.name;
+              sel.appendChild(opt);
+            });
+            sel.addEventListener('change', async () => {
+              if (!sel.value) return;
+              await addMemberToGroup(sel.value, acc.account_id);
+              loadAdminAccounts(content);
+            });
+            tdGroup.appendChild(sel);
+          }
+        } else if (accGids.length === 0) {
+          const sp = document.createElement('span');
+          sp.style.color = '#999';
+          sp.textContent = '仅大厅';
+          tdGroup.appendChild(sp);
+        }
         tr.appendChild(tdGroup);
 
         const tdLast = document.createElement('td');
         tdLast.textContent = acc.last_seen_at ? formatTime(acc.last_seen_at) : '从未';
         tr.appendChild(tdLast);
 
-        // 操作列：三个按钮，用 data-* 传参，事件在这里绑定
+        // 操作列
         const tdOps = document.createElement('td');
+
+        if (acc.role !== 'boss') {
+          const btnDm = document.createElement('button');
+          btnDm.className = 'btn-small';
+          btnDm.style.background = '#1677ff';
+          btnDm.textContent = '私聊';
+          btnDm.addEventListener('click', () => { closeAdmin(); openDM(acc.account_id); });
+          tdOps.appendChild(btnDm);
+        }
+
+        const btnIcon = document.createElement('button');
+        btnIcon.className = 'btn-small';
+        btnIcon.style.marginLeft = '4px';
+        btnIcon.textContent = '图标';
+        btnIcon.addEventListener('click', () => showAvatarPicker(acc.account_id, acc.display_name, acc.avatar_key));
+        tdOps.appendChild(btnIcon);
 
         const btnReset = document.createElement('button');
         btnReset.className = 'btn-small';
+        btnReset.style.marginLeft = '4px';
         btnReset.textContent = '重置密钥';
         btnReset.addEventListener('click', () => resetAccountKey(acc.account_id, acc.display_name));
         tdOps.appendChild(btnReset);
 
-        // 改名：非 boss 账号可改
         if (acc.role !== 'boss') {
           const btnRename = document.createElement('button');
           btnRename.className = 'btn-small';
-          btnRename.style.marginLeft = '6px';
+          btnRename.style.marginLeft = '4px';
           btnRename.textContent = '改名';
           btnRename.addEventListener('click', () => renameAccount(acc.account_id, acc.display_name));
           tdOps.appendChild(btnRename);
@@ -1028,17 +1734,15 @@ async function loadAdminAccounts(content) {
 
         const btnState = document.createElement('button');
         btnState.className = 'btn-small';
-        btnState.style.marginLeft = '6px';
+        btnState.style.marginLeft = '4px';
         btnState.textContent = '改状态';
         btnState.addEventListener('click', () => changeAccountState(acc.account_id, acc.display_name, acc.state));
         tdOps.appendChild(btnState);
 
-        // 踢下线：非 boss 账号才有
         if (acc.role !== 'boss') {
           const btnKick = document.createElement('button');
           btnKick.className = 'btn-small';
-          btnKick.style.marginLeft = '6px';
-          btnKick.style.background = '#e74c3c';
+          btnKick.style.cssText = 'margin-left:4px;background:#e74c3c;';
           btnKick.textContent = '踢下线';
           btnKick.addEventListener('click', () => kickAccount(acc.account_id, acc.display_name));
           tdOps.appendChild(btnKick);

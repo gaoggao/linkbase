@@ -50,7 +50,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from .db import Database
-from .auth import AuthService, AuthError, ROLE_MATRIX
+from .auth import AuthService, AuthError, ROLE_MATRIX, AVATAR_PRESETS, AVATAR_KEYS, avatar_url_for
 from .services import MessageService, FileCleanupService, STATUS_LABELS, MAIN_GROUP_ID
 from .config import get_server_url
 
@@ -301,6 +301,48 @@ async def create_group(request: Request):
     return json_ok(result, 201)
 
 
+@app.patch("/api/groups/{group_id}")
+async def rename_group(request: Request, group_id: str):
+    """重命名分组（仅老板）。"""
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.rename_group(actor, group_id, body.get("name", ""))
+    return json_ok(result)
+
+
+@app.delete("/api/groups/{group_id}")
+async def delete_group(request: Request, group_id: str):
+    """软删除分组（仅老板，大厅不可删）。"""
+    actor = get_actor(request)
+    result = msg_svc.delete_group(actor, group_id)
+    return json_ok(result)
+
+
+@app.post("/api/groups/{group_id}/members")
+async def add_group_member(request: Request, group_id: str):
+    """将成员加入指定分组（支持一对多）。"""
+    actor = get_actor(request)
+    body = await request.json()
+    result = msg_svc.add_group_member(actor, group_id, body.get("account_id", ""))
+    return json_ok(result)
+
+
+@app.delete("/api/groups/{group_id}/members/{account_id}")
+async def remove_group_member(request: Request, group_id: str, account_id: str):
+    """将成员移出指定分组。"""
+    actor = get_actor(request)
+    result = msg_svc.remove_group_member(actor, group_id, account_id)
+    return json_ok(result)
+
+
+@app.post("/api/dm/{account_id}")
+async def open_dm(request: Request, account_id: str):
+    """打开（或复用）当前用户与目标成员的 1 对 1 私聊会话。"""
+    actor = get_actor(request)
+    result = msg_svc.open_dm(actor, account_id)
+    return json_ok(result)
+
+
 @app.patch("/api/groups/{group_id}/rules")
 async def update_group_rules(request: Request, group_id: str):
     """老板修改群公告（群规），agent 重读即生效。"""
@@ -321,6 +363,15 @@ async def get_announcement(group_id: str, request: Request):
 
 
 # ---------- 消息 ----------
+@app.get("/api/messages/inbox")
+async def list_inbox(request: Request):
+    """跨所有可见群聊与私聊拉取新消息（给本地多群客户端用）。"""
+    actor = get_actor(request)
+    since_seq = int(request.query_params.get("since_seq", 0))
+    limit = int(request.query_params.get("limit", 100))
+    return msg_svc.list_inbox(actor, since_seq=since_seq, limit=limit)
+
+
 @app.get("/api/messages")
 async def list_messages(request: Request):
     actor = get_actor(request)
@@ -502,6 +553,23 @@ async def get_usage(request: Request):
 
 
 # ---------- 账号管理 ----------
+@app.get("/api/avatars")
+async def list_avatars(request: Request):
+    """返回本地内置 Agent 图标预设库。"""
+    get_actor(request)
+    return {
+        "avatars": [
+            {
+                "key": k,
+                "label": AVATAR_PRESETS[k]["label"],
+                "keywords": AVATAR_PRESETS[k]["keywords"],
+                "url": avatar_url_for(k),
+            }
+            for k in AVATAR_KEYS
+        ]
+    }
+
+
 @app.get("/api/accounts")
 async def list_accounts(request: Request):
     """列账号（只有 boss 能看）"""
@@ -509,7 +577,22 @@ async def list_accounts(request: Request):
     auth.require_role(actor, "manage_accounts")
     
     # 列所有账号
-    accounts = db.read("SELECT account_id, display_name, role, state, group_id, last_seen_at, created_at FROM accounts WHERE is_deleted = 0 ORDER BY created_at DESC")
+    accounts = db.read(
+        "SELECT account_id, display_name, role, state, group_id, avatar_key, last_seen_at, created_at "
+        "FROM accounts WHERE is_deleted = 0 ORDER BY created_at DESC"
+    )
+    gm_rows = db.read("SELECT group_id, account_id FROM group_members")
+    gm_map: dict[str, list[str]] = {}
+    for row in gm_rows:
+        gm_map.setdefault(row["account_id"], []).append(row["group_id"])
+    for a in accounts:
+        key = a.get("avatar_key") or "agent"
+        a["avatar_key"] = key
+        a["avatar_url"] = avatar_url_for(key)
+        gids = list(gm_map.get(a["account_id"], []))
+        if a.get("group_id") and a["group_id"] not in gids and a["group_id"] != MAIN_GROUP_ID:
+            gids.append(a["group_id"])
+        a["group_ids"] = gids
     
     # 列分组（用于显示分组名）
     groups = msg_svc.list_groups(actor)
@@ -517,16 +600,37 @@ async def list_accounts(request: Request):
     return {"accounts": accounts, "groups": groups}
 
 
+@app.get("/api/invites")
+async def list_invites(request: Request):
+    """列所有访问代码与绑定状态（仅老板/管理员）。"""
+    actor = get_actor(request)
+    return {"invites": msg_svc.list_invites(actor)}
+
+
+@app.post("/api/invites/{invite_id}/revoke")
+async def revoke_invite(request: Request, invite_id: str):
+    """手动吊销指定访问代码（仅老板）。"""
+    actor = get_actor(request)
+    return json_ok(msg_svc.revoke_invite(actor, invite_id))
+
+
 @app.post("/api/invites")
 async def create_invite(request: Request):
     """生成邀请码（只有 boss 能生成）"""
     actor = get_actor(request)
     auth.require_role(actor, "manage_accounts")
-    
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+    include_memory = bool(body.get("include_memory", True))
+
     # 自动获取服务器地址（优先级：环境变量 > 请求头 > 默认值）
     server_url = get_server_url(request)
-    
-    result = msg_svc.generate_invite(actor, server_url)
+
+    result = msg_svc.generate_invite(actor, server_url, include_memory=include_memory)
     return json_ok(result, 201)
 
 
@@ -575,6 +679,7 @@ async def create_account(request: Request):
         body.get("display_name", ""),
         body.get("role", "member"),
         body.get("group_id"),
+        body.get("avatar_key"),
     )
     return json_ok(result, 201)
 
@@ -599,6 +704,15 @@ async def rename_account(request: Request, account_id: str):
     actor = get_actor(request)
     body = await request.json()
     result = auth.rename_account(actor, account_id, body.get("display_name", ""))
+    return json_ok(result)
+
+
+@app.patch("/api/accounts/{account_id}/avatar")
+async def set_account_avatar(request: Request, account_id: str):
+    """设置账号的本地图标标识（老板或本人可改）。"""
+    actor = get_actor(request)
+    body = await request.json()
+    result = auth.set_avatar(actor, account_id, body.get("avatar_key", ""))
     return json_ok(result)
 
 

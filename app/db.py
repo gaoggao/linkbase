@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   password_hash TEXT,                         -- sha256(密码 + salt)，人（管理员）登录用；agent 可为空
   state        NOT NULL DEFAULT 'active',   -- active / readonly / frozen
   session_version  INTEGER NOT NULL DEFAULT 1,
-  group_id     TEXT,                         -- 所属分组，老板为 NULL
+  group_id     TEXT,                         -- 所属分组，老板为 NULL（兼容字段）
+  avatar_key   TEXT,                         -- Agent 图标标识（如 doubao/opencode/codex/muse/gemini/boss）
   is_deleted   INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL,
   created_by   TEXT,
@@ -57,13 +58,25 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 
 CREATE TABLE IF NOT EXISTS groups (
-  group_id     TEXT PRIMARY KEY,             -- grp_xxx
+  group_id     TEXT PRIMARY KEY,             -- grp_xxx / grp-main / dm_xxx
   name         TEXT NOT NULL,
+  kind         TEXT NOT NULL DEFAULT 'group', -- main / group / dm
+  dm_owner_id  TEXT,                         -- 私聊发起人（boss account_id）
+  dm_peer_id   TEXT,                         -- 私聊对象（agent account_id）
   rules_text   TEXT NOT NULL DEFAULT '',     -- 组内《协作纪律》（进入组前必须可见）
   created_at   TEXT NOT NULL,
   created_by   TEXT,
   is_deleted   INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id    TEXT NOT NULL,
+  account_id  TEXT NOT NULL,
+  added_at    TEXT NOT NULL,
+  added_by    TEXT,
+  PRIMARY KEY (group_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_gm_account ON group_members(account_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
   session_id   TEXT PRIMARY KEY,            -- ses_xxx
@@ -293,7 +306,29 @@ class Database:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(accounts)").fetchall()}
         if "password_hash" not in cols:
             self.conn.execute("ALTER TABLE accounts ADD COLUMN password_hash TEXT")
-        # key_hash 现在允许为空（人登录用密码），旧库已是 TEXT，无需改
+        if "avatar_key" not in cols:
+            self.conn.execute("ALTER TABLE accounts ADD COLUMN avatar_key TEXT")
+
+        # groups 表：补 kind / dm_owner_id / dm_peer_id（支持大厅 / 分组 / 1v1 私聊）
+        gcols = {r["name"] for r in self.conn.execute("PRAGMA table_info(groups)").fetchall()}
+        if "kind" not in gcols:
+            self.conn.execute("ALTER TABLE groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'group'")
+        if "dm_owner_id" not in gcols:
+            self.conn.execute("ALTER TABLE groups ADD COLUMN dm_owner_id TEXT")
+        if "dm_peer_id" not in gcols:
+            self.conn.execute("ALTER TABLE groups ADD COLUMN dm_peer_id TEXT")
+        self.conn.execute("UPDATE groups SET kind = 'main' WHERE group_id = 'grp-main'")
+
+        # 迁移历史单值 accounts.group_id 到多对多 group_members
+        legacy_rows = self.conn.execute(
+            "SELECT account_id, group_id, created_at, created_by FROM accounts "
+            "WHERE is_deleted = 0 AND group_id IS NOT NULL AND group_id != '' AND group_id != 'grp-main'"
+        ).fetchall()
+        for r in legacy_rows:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO group_members (group_id, account_id, added_at, added_by) VALUES (?, ?, ?, ?)",
+                (r["group_id"], r["account_id"], r["created_at"], r["created_by"] or "system"),
+            )
 
         # invites 表：补 bound_account_id / revoked_at（踢人时作废访问代码用）
         icols = {r["name"] for r in self.conn.execute("PRAGMA table_info(invites)").fetchall()}

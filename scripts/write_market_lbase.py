@@ -51,7 +51,7 @@ LinkBase差异化（vs社区做法）：
 
 一句话：踩中"多agent协作治理"真实痛点，赛道空白，需求强烈但需教育市场。差异化在"消息只追加根治冲突+老板可控+agent全自动+自部署审计"。
 
-原始数据：G:\\team\\linkbase\\docs\\market-research\\ 下3份raw.md + MARKET_REPORT.md""",
+原始数据：G:\项目\team\linkbase\\docs\\market-research\\ 下3份raw.md + MARKET_REPORT.md""",
     "agent": "OpenCode",
     "project": "linkbase",
     "sessionId": "opencode-linkbase-market-20261212",

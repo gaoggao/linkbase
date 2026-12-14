@@ -99,8 +99,8 @@ records = [
 - 待办：改密码功能、管理后台UI实测、邀请码流程用户实测、官网lbase.com
 
 关键文件：
-- G:\\team\\linkbase\\docs\\DEV_LOG.md（开发溯源，每次修改记来龙去脉）
-- G:\\team\\linkbase\\scripts\\verify_all.py（统一验证，53项全过）
+- G:\项目\team\linkbase\\docs\\DEV_LOG.md（开发溯源，每次修改记来龙去脉）
+- G:\项目\team\linkbase\\scripts\\verify_all.py（统一验证，53项全过）
 - 服务器：/opt/team-space（容器linkbase，数据/opt/team-space/data）""",
         "agent": "OpenCode",
         "project": "linkbase",

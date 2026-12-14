@@ -132,7 +132,7 @@
 
 1. **本地测试**:
    ```powershell
-   cd G:\team\linkbase
+   cd G:\项目\team\linkbase
    python -m py_compile app/services.py app/auth.py  # 检查语法
    ```
 
