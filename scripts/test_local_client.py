@@ -30,12 +30,22 @@ class MockLinkBaseState:
         self.boss_id = "acc_boss_0001"
         self.boss_name = "Boss"
 
-    def post_message(self, author_id: str, author_name: str, body: str, mentions=None, reply_to=None) -> dict:
+    def post_message(
+        self,
+        author_id: str,
+        author_name: str,
+        body: str,
+        mentions=None,
+        reply_to=None,
+        group_id: str = "grp-main",
+        group_kind: str = "main",
+    ) -> dict:
         with self.lock:
             self.seq += 1
             msg = {
                 "msg_id": f"msg_{self.seq:04d}",
-                "group_id": "grp-main",
+                "group_id": group_id,
+                "group_kind": group_kind,
                 "author_id": author_id,
                 "author_name": author_name,
                 "kind": "text",
@@ -94,12 +104,16 @@ def make_handler(state: MockLinkBaseState):
 
             if self.path == "/api/messages":
                 body = self._read_json()
+                gid = body.get("group_id") or "grp-main"
+                gkind = "dm" if gid.startswith("dm_") else ("main" if gid == "grp-main" else "group")
                 msg = state.post_message(
                     state.agent_id,
                     state.agent_name,
                     body.get("body", ""),
                     mentions=body.get("mentions") or [],
                     reply_to=body.get("reply_to"),
+                    group_id=gid,
+                    group_kind=gkind,
                 )
                 self._send_json(201, msg)
                 return
@@ -128,8 +142,19 @@ def make_handler(state: MockLinkBaseState):
 
             if parsed.path == "/api/messages":
                 qs = urllib.parse.parse_qs(parsed.query)
+                gid = (qs.get("group_id") or ["grp-main"])[0]
                 since_seq = int((qs.get("since_seq") or ["0"])[0])
                 limit = int((qs.get("limit") or ["50"])[0])
+                with state.lock:
+                    filtered = [m for m in state.messages if m["group_id"] == gid and m["seq"] > since_seq][:limit]
+                    max_seq = max((m["seq"] for m in state.messages if m["group_id"] == gid), default=0)
+                self._send_json(200, {"messages": filtered, "max_seq": max_seq})
+                return
+
+            if parsed.path == "/api/messages/inbox":
+                qs = urllib.parse.parse_qs(parsed.query)
+                since_seq = int((qs.get("since_seq") or ["0"])[0])
+                limit = int((qs.get("limit") or ["100"])[0])
                 with state.lock:
                     filtered = [m for m in state.messages if m["seq"] > since_seq][:limit]
                     max_seq = state.seq
@@ -161,7 +186,8 @@ def make_handler(state: MockLinkBaseState):
                     pass
                 finally:
                     with state.lock:
-                        state.sse_queues.pop(state.agent_id, None)
+                        if state.sse_queues.get(state.agent_id) is q:
+                            state.sse_queues.pop(state.agent_id, None)
                 return
 
             self._send_json(404, {"error": "not found"})
@@ -262,6 +288,61 @@ def main() -> None:
             assert len(r2_all) == 1, f"expected exactly 1 catch-up reply, got {r2_all}"
             assert r2_all[0]["body"] == "CLI_OK:True"
             print("PASS 2: 断线补扫 + 去重 + CommandAdapter 验证通过")
+
+            # 3) 测试多分组 + 1v1 私聊跨群监听与隔离回复 + 按组会话隔离存储
+            from client_lib.adapters import _save_session_id, _load_session_id
+            sess_path = os.path.join(tmp, "sessions.json")
+            _save_session_id(sess_path, "sid_main", "grp-main")
+            _save_session_id(sess_path, "sid_dm", "dm_acc_agent_0001")
+            assert _load_session_id(sess_path, "grp-main") == "sid_main"
+            assert _load_session_id(sess_path, "dm_acc_agent_0001") == "sid_dm"
+
+            c2.stop()
+            c3 = LinkBaseClient(
+                server=base,
+                token=token,
+                account_id=acc_id,
+                display_name="TestAgent",
+                group_id="",  # 空 = 监听全部分组 + 私聊
+                commander=joined["commander"],
+                state_path=state_path,
+                adapter=EchoAdapter(),
+                no_notify=True,
+            )
+            t3 = threading.Thread(target=c3.run, daemon=True)
+            t3.start()
+            time.sleep(0.6)
+
+            m_grp = state.post_message(
+                state.boss_id,
+                state.boss_name,
+                "@TestAgent 去研发组看下",
+                mentions=[acc_id],
+                group_id="grp_dev",
+                group_kind="group",
+            )
+            m_dm = state.post_message(
+                state.boss_id,
+                state.boss_name,
+                "私聊直接指令：不用写at",
+                mentions=[acc_id],
+                group_id="dm_acc_agent_0001",
+                group_kind="dm",
+            )
+            deadline = time.time() + 5.0
+            got_grp, got_dm = [], []
+            while time.time() < deadline:
+                with state.lock:
+                    got_grp = [m for m in state.messages if m["author_id"] == acc_id and m.get("reply_to") == m_grp["msg_id"]]
+                    got_dm = [m for m in state.messages if m["author_id"] == acc_id and m.get("reply_to") == m_dm["msg_id"]]
+                if got_grp and got_dm:
+                    break
+                time.sleep(0.1)
+            assert len(got_grp) == 1 and got_grp[0]["group_id"] == "grp_dev"
+            assert len(got_dm) == 1 and got_dm[0]["group_id"] == "dm_acc_agent_0001"
+            assert "1v1 私聊" in got_dm[0]["body"]
+            c3.stop()
+            print("PASS 3: 多分组 + 1v1 私聊跨群监听 + 原位隔离回复 + 按组会话存储验证通过")
             print("ALL_PASS FAIL=0")
     finally:
         httpd.shutdown()

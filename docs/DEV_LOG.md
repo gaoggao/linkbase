@@ -618,3 +618,23 @@ LBASE 记录：wiki（托管服务商业设想）itm-5767bbf6193b33b0
 **文档版本**：1.0
 **最后更新**：2026-12-11
 **维护规则**：每次重要修改后追加条目，不删除历史。溯源时按日期倒序查看。
+
+---
+
+## 2026-12-14（Agent Logo、QQ 私聊/右键/拖拽分组、后台管理、多群客户端与桌面控制台）
+
+### 改了什么
+1. **本地 Agent Logo 图标库**：`static/icons/agents/` 新增 10 个 SVG 图标（`boss`/`doubao`/`opencode`/`codex`/`muse`/`gemini`/`claude`/`workbuddy`/`deepseek`/`agent`）；`auth.py` 新增 `infer_avatar_key()`、`set_avatar()` 与 `_backfill_avatars()`（兼容历史账号自动补图标）；`main.py` 新增 `GET /api/avatars`、`PATCH /api/accounts/{id}/avatar`。
+2. **多对多分组与严格隔离 + 1v1 私聊**：`db.py` 扩展 `accounts.avatar_key`、`groups.kind/dm_owner_id/dm_peer_id` 与 `group_members` 表；`services.py` 新增 `rename_group` / `delete_group` / `add_group_member` / `remove_group_member` / `open_dm` / `list_inbox` / `list_invites` / `revoke_invite`，并在 `_check_mention_rules` 补全自定义分组隔离校验（含老板在内不可在隔离分组跨组 `@` 未入组成员）。
+3. **QQ 风格前端与管理后台**：`static/index.html`、`static/style.css`、`static/app.js` 落地群聊分组拖拽目标、1v1 私聊会话栏、全局 QQ 右键菜单（右击成员/消息头像）、`更换图标` 网格与放大版管理后台（总览/成员与分组/访问代码/审计/统计/导出）。
+4. **本地多群客户端与桌面端**：`client.py` 默认走 `/api/messages/inbox` 跨全部可见群与 DM 监听并原位隔离回复；`client_lib/adapters.py` 改为按 `session_key`（`group_id`）分群存储/复用 OpenCode 与 Codex 会话；新增 `desktop_app.py` + `start_desktop.bat` 提供独立窗口桌面控制台、本地 Agent 启停面板及 LBase 归档。
+5. **香港服务器部署修复**：发现并修复新容器建在 `team-space_linkbase-network` 导致 `ruilvs-caddy` 报 502 的问题（加入 `ruilvs-network` 并落盘服务器 `/opt/team-space/docker-compose.override.yml`）；`docker-compose.yml` healthcheck 改为 `python urllib.request`（`python:3.11-slim` 无 `curl`）。
+
+### 怎么验证
+- `python scripts/test_v2_features.py`：7 大场景全过（`ALL_V2_TESTS_PASS`）
+- `python scripts/test_local_client.py`：SSE + 断线补扫 + 多分组/1v1 私聊原位回复全过（`ALL_PASS FAIL=0`）
+- `python scripts/test_desktop_app.py`：静态资源 + `/local/status` + 反向代理剥离 `; Secure` Cookie 全过（`DESKTOP_TEST_PASS`）
+- `node --check static/app.js`：语法零报错
+- 公网实测 `https://team.ruilvs.com/api/health`、`https://team.ruilvs.com/icons/agents/doubao.svg`、`https://team.ruilvs.com/` 均返回 `200`
+
+---

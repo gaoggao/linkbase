@@ -110,7 +110,7 @@ class LinkBaseClient:
         token: str,
         account_id: str,
         display_name: str,
-        group_id: str,
+        group_id: str = "",
         commander: dict | None,
         state_path: str,
         adapter: BaseAdapter,
@@ -120,7 +120,7 @@ class LinkBaseClient:
         self.token = token
         self.account_id = account_id
         self.display_name = display_name
-        self.group_id = group_id
+        self.group_id = (group_id or "").strip()  # 为空 = 自动监听所有可见分组 + 1v1 私聊
         self.commander = commander or {}
         self.state_path = state_path
         self.adapter = adapter
@@ -168,12 +168,14 @@ class LinkBaseClient:
     def _should_handle(self, msg: dict) -> bool:
         if not msg or msg.get("is_deleted"):
             return False
-        if msg.get("group_id") != self.group_id:
+        if self.group_id and msg.get("group_id") != self.group_id:
             return False
         if msg.get("author_id") == self.account_id:
             return False
         if msg.get("kind") == "system":
             return False
+        if msg.get("group_kind") == "dm":
+            return True
         mentions = msg.get("mentions") or []
         return self.account_id in mentions or "@all" in mentions
 
@@ -190,11 +192,12 @@ class LinkBaseClient:
         q.append(now)
         return True
 
-    def _fetch_recent_context(self, limit: int = 10) -> list[dict]:
+    def _fetch_recent_context(self, group_id: str = "", limit: int = 10) -> list[dict]:
+        gid = group_id or self.group_id or DEFAULT_GROUP
         head = api(
             self.server,
             "GET",
-            f"/api/messages?group_id={self.group_id}&since_seq=0&limit=1",
+            f"/api/messages?group_id={gid}&since_seq=0&limit=1",
             token=self.token,
         )
         max_seq = int(head.get("max_seq") or 0)
@@ -204,20 +207,20 @@ class LinkBaseClient:
         res = api(
             self.server,
             "GET",
-            f"/api/messages?group_id={self.group_id}&since_seq={since}&limit=50",
+            f"/api/messages?group_id={gid}&since_seq={since}&limit=50",
             token=self.token,
         )
         return (res.get("messages") or [])[-limit:]
 
     def catch_up(self) -> None:
-        """首次启动对齐最新水位；重连时补扫断线期间漏掉的 @ 消息。"""
+        """首次启动对齐最新水位；重连时补扫断线期间漏掉的 @ 与私聊消息。"""
+        base_url = (
+            f"/api/messages?group_id={self.group_id}&limit=1&since_seq=0"
+            if self.group_id
+            else "/api/messages/inbox?limit=1&since_seq=0"
+        )
         if self.last_seq == 0:
-            head = api(
-                self.server,
-                "GET",
-                f"/api/messages?group_id={self.group_id}&since_seq=0&limit=1",
-                token=self.token,
-            )
+            head = api(self.server, "GET", base_url, token=self.token)
             max_seq = int(head.get("max_seq") or 0)
             self._advance_seq(max_seq)
             print(f"[{time.strftime('%H:%M:%S')}] 水位初始化到 seq={max_seq}", flush=True)
@@ -225,12 +228,12 @@ class LinkBaseClient:
 
         cursor = self.last_seq
         while True:
-            res = api(
-                self.server,
-                "GET",
-                f"/api/messages?group_id={self.group_id}&since_seq={cursor}&limit=50",
-                token=self.token,
+            url = (
+                f"/api/messages?group_id={self.group_id}&since_seq={cursor}&limit=50"
+                if self.group_id
+                else f"/api/messages/inbox?since_seq={cursor}&limit=100"
             )
+            res = api(self.server, "GET", url, token=self.token)
             msgs = res.get("messages") or []
             max_seq = int(res.get("max_seq") or cursor)
             if not msgs:
@@ -241,7 +244,8 @@ class LinkBaseClient:
                 if self._should_handle(m):
                     self.enqueue(m)
             self._advance_seq(cursor)
-            if len(msgs) < 50:
+            page_size = 50 if self.group_id else 100
+            if len(msgs) < page_size:
                 self._advance_seq(max_seq)
                 break
 
@@ -274,7 +278,8 @@ class LinkBaseClient:
                 if not self._allow_reply(author_id):
                     print("[guard] 触发非群主 60s 冷却上限，跳过自动回复", flush=True)
                     continue
-                context = self._fetch_recent_context(limit=8)
+                target_gid = msg.get("group_id") or self.group_id or DEFAULT_GROUP
+                context = self._fetch_recent_context(target_gid, limit=8)
                 prompt = format_prompt(
                     msg,
                     context,
@@ -282,7 +287,7 @@ class LinkBaseClient:
                     self.commander,
                     single_line=self.adapter.single_line_prompt,
                 )
-                reply = self.adapter.ask(prompt)
+                reply = self.adapter.ask(prompt, session_key=target_gid)
                 if reply and reply.strip():
                     posted = api(
                         self.server,
@@ -290,14 +295,14 @@ class LinkBaseClient:
                         "/api/messages",
                         token=self.token,
                         body={
-                            "group_id": self.group_id,
+                            "group_id": target_gid,
                             "body": reply.strip(),
                             "reply_to": msg.get("msg_id"),
                         },
                     )
                     self._advance_seq(int(posted.get("seq") or 0))
                     print(
-                        f"[{time.strftime('%H:%M:%S')}] 已回复群聊 (seq={posted.get('seq')}): {reply.strip()[:120]}",
+                        f"[{time.strftime('%H:%M:%S')}] 已回复 {target_gid} (seq={posted.get('seq')}): {reply.strip()[:120]}",
                         flush=True,
                     )
             except Exception as e:
@@ -371,7 +376,7 @@ def main() -> None:
     ap.add_argument("--doubao-exe", default=DEFAULT_DOUBAO_EXE, help="豆包主程序路径")
     ap.add_argument("--timeout", type=float, default=180.0, help="等待本地 Agent 回复超时时间（秒）")
     ap.add_argument("--server", default="", help=f"服务器地址（默认 {DEFAULT_SERVER}）")
-    ap.add_argument("--group", default=DEFAULT_GROUP, help=f"监听分组 ID（默认 {DEFAULT_GROUP}）")
+    ap.add_argument("--group", default="", help="仅监听指定分组 ID；留空则自动监听所有可见群聊与 1v1 私聊")
     ap.add_argument("--profile", default="default", help="本地凭据配置名（多开不同 Agent 时区分）")
     ap.add_argument("--no-notify", action="store_true", help="关闭 Windows 气泡通知")
     args = ap.parse_args()
@@ -411,7 +416,8 @@ def main() -> None:
     print(f"登录成功：{display_name} ({account_id}) / {acc.get('role')}", flush=True)
 
     try:
-        ann = api(server, "GET", f"/api/groups/{args.group}/announcement", token=token)
+        ann_gid = args.group or DEFAULT_GROUP
+        ann = api(server, "GET", f"/api/groups/{ann_gid}/announcement", token=token)
         rules = (ann.get("rules_text") or "").strip().splitlines()
         if rules:
             print(f"群公告摘要：{rules[0][:80]}", flush=True)

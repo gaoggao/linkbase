@@ -110,6 +110,7 @@ function showMain() {
     listenersInitialized = true;
   }
   loadAvatars();
+  detectDesktopMode();
   
   // 显示对话流程引导（首次登录显示）
   if (!localStorage.getItem('linkbase-hint-shown')) {
@@ -1532,6 +1533,173 @@ async function revokeInvite(inviteId, content) {
 
 function downloadInviteZip() {
   copyInvitePrompt();
+}
+
+// ---------- 本地桌面端桥接与 LBase 记忆 ----------
+let desktopBridgeTimer = null;
+
+async function detectDesktopMode() {
+  try {
+    const resp = await fetch('/local/status');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (!data || !data.desktop) return;
+    const b1 = document.getElementById('btn-local-bridges');
+    const b2 = document.getElementById('btn-archive-lbase');
+    if (b1) b1.style.display = 'inline-block';
+    if (b2) {
+      b2.style.display = 'inline-block';
+      b2.title = data.lbase_online ? 'LBase 记忆库在线，点击将当前会话存入本地记忆' : '未检测到 LBase (127.0.0.1:41729)';
+    }
+  } catch (e) {
+    // 网页版访问远端服务器时静默忽略
+  }
+}
+
+async function showDesktopBridges() {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.style.display = 'flex';
+  const box = document.createElement('div');
+  box.className = 'modal-content modal-admin';
+  box.style.width = '720px';
+
+  const hdr = document.createElement('div');
+  hdr.className = 'modal-header';
+  const h2 = document.createElement('h2');
+  h2.textContent = '🔌 本地 Agent 桥接控制台（OpenCode / Codex / 豆包）';
+  hdr.appendChild(h2);
+  const close = document.createElement('button');
+  close.className = 'btn-close';
+  close.textContent = '×';
+  const doClose = () => {
+    if (desktopBridgeTimer) { clearInterval(desktopBridgeTimer); desktopBridgeTimer = null; }
+    modal.remove();
+  };
+  close.addEventListener('click', doClose);
+  hdr.appendChild(close);
+  box.appendChild(hdr);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  box.appendChild(body);
+  modal.appendChild(box);
+  modal.addEventListener('click', (e) => { if (e.target === modal) doClose(); });
+  document.body.appendChild(modal);
+
+  async function refresh() {
+    try {
+      const resp = await fetch('/local/status');
+      const data = await resp.json();
+      body.innerHTML = '';
+
+      const statusBar = document.createElement('p');
+      statusBar.style.cssText = 'font-size:12px;color:#666;margin-bottom:12px;';
+      statusBar.textContent = '远端服务器：' + data.server_url + ' | LBase 本地记忆库：' + (data.lbase_online ? '🟢 在线' : '⚪ 未启动');
+      body.appendChild(statusBar);
+
+      (data.bridges || []).forEach(b => {
+        const card = document.createElement('div');
+        card.className = 'bridge-card';
+
+        const head = document.createElement('div');
+        head.className = 'bridge-card-head';
+        const img = document.createElement('img');
+        img.src = b.avatar;
+        const info = document.createElement('div');
+        info.style.flex = '1';
+        info.innerHTML =
+          '<div style="font-weight:600;font-size:14px;">' + escapeHtml(b.label) +
+            ' <span style="font-size:12px;color:' + (b.running ? '#27ae60' : '#888') + ';">' +
+            (b.running ? ('● 运行中 (PID ' + b.pid + ')') : '○ 未启动') + '</span>' +
+          '</div>' +
+          '<div style="font-size:12px;color:#666;">' +
+            (b.tool_installed ? '本地程序已就绪' : '未检测到本地程序') +
+            ' · ' + (b.joined ? ('已绑定账号：' + escapeHtml(b.bound_name)) : '首次启动需填写 LB-XXXX 访问代码') +
+          '</div>';
+        head.appendChild(img);
+        head.appendChild(info);
+
+        if (b.running) {
+          const btnStop = document.createElement('button');
+          btnStop.className = 'btn-small';
+          btnStop.style.background = '#e74c3c';
+          btnStop.textContent = '停止';
+          btnStop.addEventListener('click', async () => {
+            await fetch('/local/bridge/stop', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ agent_id: b.id }),
+            });
+            refresh();
+          });
+          head.appendChild(btnStop);
+        } else {
+          const btnStart = document.createElement('button');
+          btnStart.className = 'btn-small';
+          btnStart.textContent = b.joined ? '启动' : '绑定并启动';
+          btnStart.addEventListener('click', async () => {
+            let code = '';
+            let name = b.default_name;
+            if (!b.joined) {
+              code = prompt('请输入从「+ 加入 Agent」获得的访问代码（LB-XXXX）：');
+              if (!code || !code.trim()) return;
+              name = prompt('显示名称：', b.default_name) || b.default_name;
+            }
+            const r = await fetch('/local/bridge/start', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ agent_id: b.id, access_code: code, display_name: name }),
+            });
+            const res = await r.json();
+            if (!r.ok) alert('启动失败：' + (res.error || 'unknown'));
+            refresh();
+          });
+          head.appendChild(btnStart);
+        }
+        card.appendChild(head);
+
+        if (b.logs && b.logs.length > 0) {
+          const pre = document.createElement('div');
+          pre.className = 'bridge-logs';
+          pre.textContent = b.logs.join('\n');
+          card.appendChild(pre);
+        }
+        body.appendChild(card);
+      });
+    } catch (e) {
+      body.innerHTML = '<p class="error-box">获取本地桥接状态失败：' + escapeHtml(e.message) + '</p>';
+    }
+  }
+
+  await refresh();
+  desktopBridgeTimer = setInterval(refresh, 3000);
+}
+
+async function archiveCurrentToLbase() {
+  if (!currentGroup || messageCache.length === 0) {
+    alert('当前会话暂无可归档的聊天消息');
+    return;
+  }
+  const defaultTitle = 'LinkBase 会话归档：' + currentGroup.name;
+  const title = prompt('存入 LBase 本地记忆库的标题：', defaultTitle);
+  if (!title) return;
+  const lines = messageCache.slice(-40).map(m =>
+    '[' + m.created_at + '] ' + m.author_name + ': ' + (m.is_deleted ? '[已删除]' : m.body)
+  );
+  const body = '## 会话：' + currentGroup.name + ' (' + currentGroup.group_id + ')\n\n' + lines.join('\n');
+  try {
+    const resp = await fetch('/local/memory/archive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, body }),
+    });
+    const res = await resp.json();
+    if (!resp.ok) throw new Error(res.error || 'archive failed');
+    alert('✅ 已存入本地 LBase 记忆库！');
+  } catch (e) {
+    alert('存入 LBase 失败：' + e.message);
+  }
 }
 
 async function loadAdminAccounts(content) {

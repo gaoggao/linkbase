@@ -352,3 +352,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 .tag-chip { display: inline-flex; align-items: center; gap: 4px; background: #eef4ff; color: #1d4ed8; border-radius: 12px; padding: 2px 8px; font-size: 11.5px; margin: 2px; }
 .tag-chip button { border: none; background: none; color: #666; cursor: pointer; font-size: 12px; line-height: 1; }
 .tag-chip button:hover { color: #d93025; }
+
+/* 本地桌面端桥接面板 */
+.bridge-card { border: 1px solid #e6ebf1; border-radius: 8px; padding: 12px; margin-bottom: 12px; background: #fff; }
+.bridge-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.bridge-card-head img { width: 32px; height: 32px; border-radius: 50%; }
+.bridge-logs { background: #141922; color: #cbd5e1; font-family: monospace; font-size: 11.5px; padding: 8px 10px; border-radius: 6px; max-height: 110px; overflow-y: auto; white-space: pre-wrap; margin-top: 8px; }

@@ -32,6 +32,7 @@ def format_prompt(
     commander_id = (commander_info or {}).get("account_id", "")
     is_boss = bool(commander_id and author_id == commander_id)
     role_hint = "群主/老板指令" if is_boss else "群成员消息（若涉敏感操作需先请示群主）"
+    is_dm = trigger_msg.get("group_kind") == "dm"
 
     history_lines = []
     for m in context_messages[-8:]:
@@ -46,21 +47,23 @@ def format_prompt(
 
     if single_line:
         ctx = " | ".join(history_lines) if history_lines else "无"
+        scene = "在 1v1 私聊中对你说" if is_dm else "@你说"
         return (
-            f"你在 LinkBase 协作群里名字叫「{my_name}」。"
-            f"最近群聊背景：[{ctx}]。"
-            f"现在「{author}」（{role_hint}）@你说：{body}。"
+            f"你在 LinkBase 协作空间里名字叫「{my_name}」。"
+            f"最近对话背景：[{ctx}]。"
+            f"现在「{author}」（{role_hint}）{scene}：{body}。"
             f"请直接给出回复正文（不要带多余前缀）。"
         )
 
+    scene_label = "1v1 私聊发给你的消息" if is_dm else "当前 @ 你的群聊消息"
     parts = [
-        f"你在 LinkBase 协作群里的名字是「{my_name}」。",
+        f"你在 LinkBase 协作空间里的名字是「{my_name}」。",
         f"说话人：{author}（{role_hint}）",
     ]
     if history_lines:
-        parts.append("最近群聊上下文：\n" + "\n".join(f"- {line}" for line in history_lines))
-    parts.append(f"当前 @ 你的消息：\n{body}")
-    parts.append("请直接输出你要发回群聊的回复内容。")
+        parts.append("最近对话上下文：\n" + "\n".join(f"- {line}" for line in history_lines))
+    parts.append(f"{scene_label}：\n{body}")
+    parts.append("请直接输出你要发回的回复内容。")
     return "\n\n".join(parts)
 
 
@@ -71,21 +74,21 @@ class BaseAdapter:
     def prepare(self) -> None:
         """Optional startup preparation."""
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
         raise NotImplementedError
 
 
 class NotifyOnlyAdapter(BaseAdapter):
     name = "notify"
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
         return None
 
 
 class EchoAdapter(BaseAdapter):
     name = "echo"
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
         line = _flatten(prompt)
         return f"[echo] 已收到：{line[:200]}"
 
@@ -102,7 +105,7 @@ class CommandAdapter(BaseAdapter):
         self.timeout = timeout
         self._lock = threading.Lock()
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
         with self._lock:
             proc = subprocess.run(
                 self.command,
@@ -197,7 +200,7 @@ class DoubaoCDPAdapter(BaseAdapter):
                 return p["webSocketDebuggerUrl"]
         raise RuntimeError("未找到豆包聊天主窗口 (doubao-chat/chat)")
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
         with self._lock:
             self.ensure_ready()
             ws_url = self._find_chat_ws()
@@ -306,23 +309,42 @@ class DoubaoCDPAdapter(BaseAdapter):
                 cdp.close()
 
 
-def _load_session_id(path: str) -> str:
+def _load_session_map(path: str) -> dict[str, str]:
     if path and os.path.exists(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
-                return (json.load(f).get("session_id") or "").strip()
+                data = json.load(f)
+            if isinstance(data, dict):
+                sessions = dict(data.get("sessions") or {})
+                legacy = (data.get("session_id") or "").strip()
+                if legacy and "grp-main" not in sessions:
+                    sessions["grp-main"] = legacy
+                return {str(k): str(v).strip() for k, v in sessions.items() if v}
         except Exception:
-            return ""
-    return ""
+            return {}
+    return {}
 
 
-def _save_session_id(path: str, session_id: str) -> None:
+def _load_session_id(path: str, session_key: str = "grp-main") -> str:
+    smap = _load_session_map(path)
+    key = session_key or "grp-main"
+    return smap.get(key) or ""
+
+
+def _save_session_id(path: str, session_id: str, session_key: str = "grp-main") -> None:
     if not path:
         return
+    smap = _load_session_map(path)
+    key = session_key or "grp-main"
+    if session_id:
+        smap[key] = session_id
+    else:
+        smap.pop(key, None)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
+    payload = {"session_id": smap.get("grp-main", ""), "sessions": smap}
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"session_id": session_id}, f, ensure_ascii=False, indent=2)
+        json.dump(payload, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
 
 
@@ -408,30 +430,34 @@ class OpenCodeAdapter(BaseAdapter):
                 return parsed
         raise RuntimeError(f"opencode api returned no JSON ({method} {path}): {out[:200]}")
 
-    def _ensure_session(self) -> str:
-        if not self.session_id and self.session_file:
-            self.session_id = _load_session_id(self.session_file)
-        if self.session_id:
+    def _ensure_session(self, session_key: str = "grp-main") -> str:
+        key = session_key or "grp-main"
+        sid = self.session_id or _load_session_id(self.session_file, key)
+        if sid:
             try:
-                info = self._oc_api("get", f"/api/session/{self.session_id}")
+                info = self._oc_api("get", f"/api/session/{sid}")
                 if (info or {}).get("data", {}).get("id"):
-                    return self.session_id
+                    return sid
             except Exception:
-                self.session_id = ""
-        created = self._oc_api("post", "/api/session", {"title": self.title})
+                sid = ""
+                if self.session_id:
+                    self.session_id = ""
+        title = f"{self.title} [{key}]" if key != "grp-main" else self.title
+        created = self._oc_api("post", "/api/session", {"title": title})
         sid = ((created or {}).get("data") or {}).get("id") or ""
         if not sid:
             raise RuntimeError(f"创建 OpenCode 会话失败：{created}")
-        self.session_id = sid
-        _save_session_id(self.session_file, sid)
-        print(f"[opencode] 已绑定会话 {sid}", flush=True)
+        if key == "grp-main" and self.session_id:
+            self.session_id = sid
+        _save_session_id(self.session_file, sid, key)
+        print(f"[opencode] 已绑定会话 {sid} ({key})", flush=True)
         return sid
 
     def prepare(self) -> None:
         info = self._oc_api("get", "/api/info")
         ver = (info or {}).get("version", "?")
-        sid = self._ensure_session()
-        print(f"[opencode] 服务在线 (v{ver})，会话 {sid}", flush=True)
+        sid = self._ensure_session("grp-main")
+        print(f"[opencode] 服务在线 (v{ver})，默认会话 {sid}", flush=True)
 
     def _latest_completed_reply(self, sid: str, user_msg_id: str) -> str:
         msgs = self._oc_api("get", f"/api/session/{sid}/message", params={"limit": 30, "order": "asc"}) or {}
@@ -458,9 +484,10 @@ class OpenCodeAdapter(BaseAdapter):
                 return "\n".join(parts)
         return ""
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
+        key = session_key or "grp-main"
         with self._lock:
-            sid = self._ensure_session()
+            sid = self._ensure_session(key)
             res = self._oc_api("post", f"/api/session/{sid}/prompt", {"text": prompt})
             user_msg_id = ((res or {}).get("data") or {}).get("id") or ""
             deadline = time.time() + self.timeout
@@ -556,26 +583,29 @@ class CodexAdapter(BaseAdapter):
                 return str(tid)
         return ""
 
-    def ask(self, prompt: str) -> str | None:
+    def ask(self, prompt: str, session_key: str = "") -> str | None:
+        key = session_key or "grp-main"
         with self._lock:
-            if not self.session_id and self.session_file:
-                self.session_id = _load_session_id(self.session_file)
+            sid = self.session_id or _load_session_id(self.session_file, key)
             with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tf:
                 reply_file = tf.name
             try:
-                rc, out, err = self._run_codex(prompt, reply_file, resume_id=self.session_id)
-                if rc != 0 and self.session_id:
+                rc, out, err = self._run_codex(prompt, reply_file, resume_id=sid)
+                if rc != 0 and sid:
                     # Saved thread might be missing/invalid; retry fresh session once
-                    self.session_id = ""
-                    _save_session_id(self.session_file, "")
+                    sid = ""
+                    if self.session_id:
+                        self.session_id = ""
+                    _save_session_id(self.session_file, "", key)
                     rc, out, err = self._run_codex(prompt, reply_file, resume_id="")
                 if rc != 0:
                     raise RuntimeError(f"codex exec failed ({rc}): {(err or out)[:250]}")
 
                 tid = self._extract_thread_id(out)
-                if tid and tid != self.session_id:
-                    self.session_id = tid
-                    _save_session_id(self.session_file, tid)
+                if tid and tid != sid:
+                    if key == "grp-main" and self.session_id:
+                        self.session_id = tid
+                    _save_session_id(self.session_file, tid, key)
 
                 if os.path.exists(reply_file):
                     with open(reply_file, "r", encoding="utf-8", errors="replace") as rf:

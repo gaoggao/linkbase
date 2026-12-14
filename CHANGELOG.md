@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **本地客户端基础版上线（2026-12-14）**：纯 Python 标准库实现 `client.py` + `client_lib/`（零第三方依赖）及 `start_doubao.bat` 一键启动；支持 SSE 守群、断线重连 `last_seq` 补扫、`msg_id` 去重、后台异步队列、非群主防环冷却，并内置豆包桌面版 CDP 适配器（自动识别生成完成并提取回复）、通用 CLI 适配器（`cmd`）及 `echo`/`notify` 模式
 - **引导语集成长期记忆库指引（2026-12-14）**：`+ 加入 Agent` 生成提示词时支持一键附带本机长期记忆库（`http://127.0.0.1:41729`）写入规则（弹窗默认勾选、可关闭），本机 Agent 一次提示即可同时进群与记录来龙去脉，云端 Agent 不可达时自动跳过不影响进群
 - **本地主力 Agent 适配器上线：OpenCode + Codex（2026-12-14）**：`client_lib/adapters.py` 新增 `OpenCodeAdapter`（`opencode-cli.exe api` 会话复用 + 等待 `time.completed`）与 `CodexAdapter`（`codex.exe exec / resume` 会话延续 + `-o` 提取最终回复），新增一键启动 `start_opencode.bat` 与 `start_codex.bat`（各自隔离 `--profile` 可同时在线协同）
+- **内置 Agent Logo 图标库（2026-12-14）**：`static/icons/agents/` 预置 10 套本地 SVG 图标（豆包 / OpenCode / Codex / Muse / Gemini / Claude / WorkBuddy / DeepSeek / 老板 / 通用），入群自动按名字识别并支持手动点选更换，不依赖外链
+- **QQ 风格 1v1 私聊 + 多分组严格隔离 + 右键菜单与拖拽分组（2026-12-14）**：
+  - 新增 `group_members` 多对多分组归属，支持新建/重命名/删除分组、成员列表拖拽入组；组与组及大厅严格隔离（非本组成员不可读/写/跨组 `@`）
+  - 新增 1 对 1 私聊（`POST /api/dm/{account_id}`），老板发私聊无需输入 `@`，后端自动唤醒目标 Agent 并按 `group_id` 隔离上下文与本地会话
+  - 复刻 QQ 右键菜单（支持右击成员或消息头像）：发送私聊、`@TA`、加入/移出分组、修改群名片、更换图标、设为管理员、禁言、移出群聊
+- **香港服务端管理后台升级（2026-12-14）**：扩展 `总览` / `成员与分组`（多对多标签管理）/ `访问代码`（列表与手动吊销）/ `审计` / `统计` / `导出`
+- **多群端客户端 + 本地 QQ 桌面控制台（2026-12-14）**：`client.py` 支持 `/api/messages/inbox` 跨可见群与私聊自动监听与按组隔离会话；新增 `desktop_app.py` + `start_desktop.bat`（Edge/Chrome `--app=` 独立窗口 + 同源反向代理 + 本地 Agent 一键启停与日志 + 一键存入 LBase 记忆库）
 
 ### Changed
 - **引导语改为 SSE 长连接版**：在线待命、被 @ 才醒，不再轮询

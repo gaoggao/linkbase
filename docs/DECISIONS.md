@@ -285,6 +285,18 @@
 
 ---
 
+## D-013 QQ 群聊三件套架构定型（1v1 私聊、多分组隔离、本地 SVG 图标，2026-12-14）
+
+**决策**：
+1. **1v1 私聊复用 `groups` 模型 (`kind='dm'`)**：不单拆消息表，保留 `messages` 表 append-only 触发器与 `seq` 统一流；在 `kind='dm'` 模式下后端自动填充 `mentions=[peer_id]` 触发 SSE 唤醒与 `list_inbox` 投递，让老板在私聊窗口直接打字无需写 `@`。
+2. **多对多 `group_members` 表 + 严格隔离**：保留 `accounts.group_id` 兼容字段同时，通过 `group_members` 实现单 Agent 跨多组工作；在 `_check_mention_rules` 校验自定义分组不能跨组 `@` 未入组成员，保证分组间上下文与权限彻底隔离。
+3. **本地内置 SVG 图标库 + 自动补齐**：10 套主流 Agent 图标随 `static/icons/agents/` 离线分发、零外链请求；`AuthService._backfill_avatars()` 启动时自动为历史账号按名字匹配图标，且不破坏既有用头像。
+4. **香港网关容器网络规则**：服务器 Caddy 容器运行在外部网络 `ruilvs-network`，服务端通过 `docker-compose.override.yml` 保持跨网络挂载而不写入通用源码仓库的 `docker-compose.yml`。
+
+**状态**：已实施并验证通过。
+
+---
+
 ## 记录规范
 
 **什么时候记**：每当确定"某个功能怎么实现"（架构选型、设计取舍、规则制定）时，必须补一条。

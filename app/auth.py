@@ -159,6 +159,24 @@ class AuthService:
         self._sessions = {}  # session_id -> {account_id, version, expires}
         self._session_lock = threading.Lock()
         self._setup_code = None  # 一次性初始化码（空库时生成）
+        self._backfill_avatars()
+
+    def _backfill_avatars(self) -> None:
+        """为历史未设置 avatar_key 的账号按名字/角色自动补齐本地图标。"""
+        rows = self.db.read(
+            "SELECT account_id, display_name, role, avatar_key FROM accounts WHERE is_deleted = 0"
+        )
+        for r in rows:
+            if r.get("avatar_key") in AVATAR_KEYS:
+                continue
+            inferred = infer_avatar_key(r["display_name"], r["role"])
+            self.db.write(
+                "UPDATE accounts SET avatar_key = ? WHERE account_id = ?",
+                (inferred, r["account_id"]),
+            )
+            cached = self.db.cache.get_by_id(r["account_id"])
+            if cached:
+                cached["avatar_key"] = inferred
 
     def load_sessions(self) -> int:
         """启动时从 sessions 表恢复未过期的会话（容器重启后用户不用重新登录）。"""
