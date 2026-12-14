@@ -19,7 +19,7 @@ import webbrowser
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
-CRED_DIR = os.path.join(os.path.expanduser("~"), ".linkbase")
+CRED_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "LinkBase")
 DEFAULT_SERVER = os.environ.get("LINKBASE_SERVER", "https://team.ruilvs.com")
 DEFAULT_LBASE_URL = os.environ.get("LBASE_URL", "http://127.0.0.1:41729")
 DEFAULT_PORT = 18787
