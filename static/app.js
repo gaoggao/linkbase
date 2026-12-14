@@ -103,6 +103,10 @@ function showMain() {
   if (!listenersInitialized) {
     initMentionAutocomplete();
     initEnterToSend();
+    const fi = document.getElementById('file-input');
+    if (fi && typeof fi.addEventListener === 'function') {
+      fi.addEventListener('change', () => updateFileSelectedHint());
+    }
     if (typeof document.addEventListener === 'function') {
       document.addEventListener('click', () => hideQQContextMenu());
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideQQContextMenu(); });
@@ -404,15 +408,48 @@ async function selectGroup(groupId) {
 function renderGroupRules() {
   const wrap = document.getElementById('group-rules-wrap');
   const rulesEl = document.getElementById('group-rules');
+  const sumEl = document.getElementById('group-rules-summary');
+  const toggleBtn = document.getElementById('btn-toggle-rules');
   const editBtn = document.getElementById('btn-edit-rules');
   if (!wrap || !rulesEl) return;
-  if (currentGroup && currentGroup.rules_text) {
-    rulesEl.textContent = currentGroup.rules_text;
+  const text = (currentGroup && currentGroup.rules_text) ? currentGroup.rules_text.trim() : '';
+  if (text && (!currentGroup || currentGroup.kind !== 'dm')) {
+    rulesEl.textContent = text;
+    if (sumEl) {
+      const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const firstLine = lines.find(l => !l.startsWith('【LinkBase')) || lines[0] || '';
+      sumEl.textContent = firstLine;
+    }
+    // 默认收起，避免占满首屏
+    rulesEl.style.display = 'none';
+    if (toggleBtn) toggleBtn.textContent = '▾ 展开';
     wrap.style.display = 'block';
-    // 老板可编辑群公告
     if (editBtn) editBtn.style.display = (currentUser && currentUser.role === 'boss') ? 'inline-block' : 'none';
   } else {
     wrap.style.display = 'none';
+  }
+}
+
+function toggleGroupRules() {
+  const rulesEl = document.getElementById('group-rules');
+  const toggleBtn = document.getElementById('btn-toggle-rules');
+  if (!rulesEl) return;
+  const expanded = rulesEl.style.display !== 'none';
+  rulesEl.style.display = expanded ? 'none' : 'block';
+  if (toggleBtn) toggleBtn.textContent = expanded ? '▾ 展开' : '▴ 收起';
+}
+
+function updateFileSelectedHint() {
+  const fi = document.getElementById('file-input');
+  const hint = document.getElementById('file-selected-hint');
+  if (!fi || !hint) return;
+  const count = fi.files ? fi.files.length : 0;
+  if (count > 0) {
+    hint.textContent = count === 1 ? ('已选: ' + fi.files[0].name) : ('已选 ' + count + ' 个文件');
+    hint.style.display = 'inline-block';
+  } else {
+    hint.textContent = '';
+    hint.style.display = 'none';
   }
 }
 
@@ -449,33 +486,34 @@ function renderMembers() {
   const isBoss = currentUser && currentUser.role === 'boss';
   
   members.forEach(m => {
-    // 不@自己
     const isMe = currentUser && m.account_id === currentUser.account_id;
-    
+    const isOnline = isMe || (m.last_seen_at && (Date.now() - new Date(m.last_seen_at).getTime() < 300000));
+
     const item = document.createElement('div');
-    item.className = 'member-item' + (isMe ? ' me' : '');
+    item.className = 'member-item' + (isMe ? ' me' : '') + (isOnline ? ' online' : ' offline');
     item.dataset.accountId = m.account_id;
     item.dataset.displayName = m.display_name;
     if (m.state === 'frozen') item.classList.add('frozen');
     if (m.state === 'readonly') item.classList.add('readonly');
-    
-    const stateIcon = m.state === 'frozen' ? '🔒' : m.state === 'readonly' ? '🔇' : '🟢';
-    const roleLabel = m.role === 'boss' ? '老板' : m.role === 'lead' ? '组长' : '组员';
-    
-    // 计算最后活跃时间
-    let lastActiveHtml = '';
-    if (m.last_seen_at) {
-      const isActive = Date.now() - new Date(m.last_seen_at).getTime() < 300000;
-      lastActiveHtml = `<span class="member-last-active ${isActive ? 'online' : ''}">${isActive ? '在线' : formatTime(m.last_seen_at)}</span>`;
-    }
-    
+
+    const roleHtml = m.role === 'boss'
+      ? '<span class="member-role">群主</span>'
+      : (m.role === 'lead' ? '<span class="member-role role-lead">管理</span>' : '');
+    const stateTag = m.state === 'frozen'
+      ? '<span class="member-state-tag" title="已冻结">🔒</span>'
+      : (m.state === 'readonly' ? '<span class="member-state-tag" title="已禁言">🔇</span>' : '');
+
     const avatarUrl = m.avatar_url || getAvatarUrl(m.avatar_key);
     item.innerHTML =
-      '<span class="member-state">' + stateIcon + '</span>' +
-      '<div class="member-avatar-sm"><img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt=""></div>' +
+      '<div class="member-avatar-sm">' +
+        '<img class="avatar-img" src="' + escapeHtml(avatarUrl) + '" alt="">' +
+        (isOnline ? '<span class="online-dot"></span>' : '') +
+      '</div>' +
       '<span class="member-name">' + escapeHtml(m.display_name) + (isMe ? ' (我)' : '') + '</span>' +
-      '<span class="member-role">' + roleLabel + '</span>' +
-      lastActiveHtml;
+      stateTag +
+      roleHtml;
+
+    const statusDesc = isOnline ? '在线' : (m.last_seen_at ? ('离线 · 上次活跃: ' + formatTime(m.last_seen_at)) : '离线');
 
     // 老板可拖拽非 boss 成员到左侧分组
     if (isBoss && m.role !== 'boss') {
@@ -497,14 +535,14 @@ function renderMembers() {
     // 左键点成员 = @TA 发消息（在群聊里），右击成员 = QQ 风格右键菜单
     if (!isMe && m.state !== 'frozen') {
       item.style.cursor = 'pointer';
-      item.title = '左键 @' + m.display_name + ' · 右键打开 QQ 操作菜单 · 拖拽入分组';
+      item.title = statusDesc + ' · 左键 @' + m.display_name + ' · 右键菜单';
       item.addEventListener('click', () => {
         if (currentGroup && currentGroup.kind === 'dm') return;
         clickMember(m.display_name);
       });
     } else if (isMe) {
       item.style.cursor = 'default';
-      item.title = '这是你自己';
+      item.title = '在线 · 这是你自己';
     }
 
     if (!isMe) {
@@ -513,14 +551,11 @@ function renderMembers() {
         e.stopPropagation();
         openQQContextMenu(e, m);
       });
-    }
-
-    // 右侧"⋯"按钮 = QQ 右键菜单快捷触发（照顾触控板/习惯按钮的人）
-    if (!isMe) {
+      // 悬停才淡淡浮现的小 ⋯，默认透明不占位、不堆积
       const btnMore = document.createElement('button');
       btnMore.className = 'member-more';
       btnMore.textContent = '⋯';
-      btnMore.title = '更多操作（或右键点击成员）';
+      btnMore.title = '更多操作（或直接右键点击）';
       btnMore.addEventListener('click', (e) => {
         e.stopPropagation();
         openQQContextMenu(e, m);
@@ -1196,6 +1231,7 @@ async function sendMsg() {
     // 发消息后恢复 @ 黏性前缀（粘住当前对话对象）
     input.value = stickyMentions.map(n => '@' + n).join(' ') + (stickyMentions.length ? ' ' : '');
     fileInput.value = '';
+    updateFileSelectedHint();
     loadMessages(true);
   } catch (e) {
     // @不存在的成员等：直接显示后端原因，不吞掉

@@ -79,19 +79,16 @@
         <!-- 左侧：分组列表 -->
         <aside class="sidebar">
           <div class="sidebar-header">
-            <h3>会话与分组</h3>
-            <div>
+            <h3>会话</h3>
+            <div class="sidebar-header-actions">
               <button class="btn-small" onclick="showCreateGroup()" id="btn-create-group" style="display:none;">+ 分组</button>
-              <button class="btn-small" onclick="showCreateInvite()" id="btn-add-agent" style="display:none;">+ 加入 Agent</button>
+              <button class="btn-small" onclick="showCreateInvite()" id="btn-add-agent" style="display:none;">+ Agent</button>
             </div>
           </div>
           <div id="group-list" class="group-list"></div>
           <div id="members-panel" class="members-panel" style="display:none;">
-            <div class="members-header">本群成员 <span class="members-tip">(点击@ · 右键菜单 · 拖拽分组)</span></div>
+            <div class="members-header">本群成员</div>
             <div id="members-list" class="members-list"></div>
-          </div>
-          <div class="sidebar-footer">
-            <button class="btn-secondary" onclick="showAdmin('accounts')" id="btn-admin-footer" style="display:none;">管理后台</button>
           </div>
         </aside>
 
@@ -99,15 +96,20 @@
         <main class="content">
           <div id="chat-header" class="chat-header" style="display:none;"></div>
           <div id="group-rules-wrap" class="group-rules-wrap" style="display:none;">
-            <span class="group-rules-label">群公告</span>
-            <div id="group-rules" class="group-rules"></div>
-            <button id="btn-edit-rules" class="group-rules-edit" style="display:none;" onclick="editGroupRules()">编辑</button>
+            <div class="group-rules-bar" onclick="toggleGroupRules()">
+              <span class="group-rules-badge">📢 群公告</span>
+              <span id="group-rules-summary" class="group-rules-summary"></span>
+              <div class="group-rules-btns" onclick="event.stopPropagation()">
+                <button id="btn-edit-rules" class="group-rules-btn" style="display:none;" onclick="editGroupRules()">编辑</button>
+                <button id="btn-toggle-rules" class="group-rules-btn" onclick="toggleGroupRules()">▾ 展开</button>
+              </div>
+            </div>
+            <div id="group-rules" class="group-rules" style="display:none;"></div>
           </div>
           
-          <!-- 对话流程引导（仅在 agent 未活跃时显示） -->
           <div id="agent-hint" class="agent-hint" style="display:none;">
             <span class="hint-icon">💡</span>
-            <span class="hint-text">Agent 需要主动轮询消息。你发 @消息后，agent 会自动读取并回应。</span>
+            <span class="hint-text">左键点击成员可 @TA · 右键头像可发私聊或管理 · 拖拽成员可入分组</span>
             <button class="hint-close" onclick="document.getElementById('agent-hint').style.display='none'">×</button>
           </div>
           
@@ -119,11 +121,14 @@
           <div class="composer">
             <textarea id="msg-input" placeholder="输入消息... @名字 可以 @ 某人（老板可 @所有人）" rows="3" autocomplete="off"></textarea>
             <div class="composer-actions">
-              <label class="file-label">
-                <input type="file" id="file-input" multiple style="display:none;">
-                📎 附件
-              </label>
-              <button class="btn-primary" onclick="sendMsg()">发送</button>
+              <div class="composer-left">
+                <label class="file-label">
+                  <input type="file" id="file-input" multiple style="display:none;">
+                  📎 附件
+                </label>
+                <span id="file-selected-hint" class="file-selected-hint" style="display:none;"></span>
+              </div>
+              <button class="btn-primary btn-send" onclick="sendMsg()">发送</button>
             </div>
           </div>
         </main>
