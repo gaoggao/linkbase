@@ -265,6 +265,54 @@ def _set_opencode_binding(group_key: str, session_id: str) -> dict[str, str]:
     return _load_session_map(path)
 
 
+def _rename_opencode_session(session_id: str, title: str) -> dict:
+    from client_lib.adapters import find_opencode_cli
+    sid = (session_id or "").strip()
+    new_title = (title or "").strip()
+    if not sid or not new_title:
+        raise ValueError("session_id 与 title 均不能为空")
+    cli = find_opencode_cli()
+    proc = subprocess.run(
+        [cli, "api", "patch", f"/api/session/{sid}", "--data", json.dumps({"title": new_title}, ensure_ascii=False)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=8,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "rename failed")[:200])
+    return {"session_id": sid, "title": new_title}
+
+
+def _create_opencode_session(title: str, group_key: str = "grp-main") -> dict:
+    from client_lib.adapters import find_opencode_cli
+    new_title = (title or "").strip() or "LinkBase 1"
+    cli = find_opencode_cli()
+    proc = subprocess.run(
+        [cli, "api", "post", "/api/session", "--data", json.dumps({"title": new_title}, ensure_ascii=False)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=8,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "create failed")[:200])
+    sid = ""
+    for line in reversed((proc.stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            sid = ((json.loads(line).get("data") or {}).get("id")) or ""
+            break
+    if not sid:
+        raise RuntimeError("OpenCode 未返回新会话 ID")
+    _set_opencode_binding(group_key or "grp-main", sid)
+    return {"session_id": sid, "title": new_title, "group_key": group_key or "grp-main"}
+
+
 def _archive_to_lbase(lbase_url: str, title: str, body: str) -> dict:
     payload = json.dumps(
         {
@@ -797,6 +845,27 @@ def make_handler(
                         data.get("session_id") or "",
                     )
                     self._send_json(200, {"ok": True, "bindings": bindings})
+                except Exception as e:
+                    self._send_json(400, {"error": str(e)})
+                return True
+
+            if self.path == "/local/opencode/rename":
+                try:
+                    data = json.loads(self._read_body().decode("utf-8") or "{}")
+                    res = _rename_opencode_session(data.get("session_id", ""), data.get("title", ""))
+                    self._send_json(200, {"ok": True, **res})
+                except Exception as e:
+                    self._send_json(400, {"error": str(e)})
+                return True
+
+            if self.path == "/local/opencode/create":
+                try:
+                    data = json.loads(self._read_body().decode("utf-8") or "{}")
+                    res = _create_opencode_session(
+                        data.get("title") or "LinkBase 1",
+                        data.get("group_key") or "grp-main",
+                    )
+                    self._send_json(200, {"ok": True, **res})
                 except Exception as e:
                     self._send_json(400, {"error": str(e)})
                 return True

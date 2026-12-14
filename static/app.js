@@ -1804,12 +1804,12 @@ async function showDesktopBridges() {
             ocRow.appendChild(lbl);
 
             const ctrl = document.createElement('div');
-            ctrl.style.cssText = 'display:flex;gap:8px;align-items:center;';
+            ctrl.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
             const sel = document.createElement('select');
-            sel.style.cssText = 'flex:1;padding:4px 8px;border:1px solid #d9d9d9;border-radius:4px;font-size:12px;';
+            sel.style.cssText = 'flex:1;min-width:200px;padding:4px 8px;border:1px solid #d9d9d9;border-radius:4px;font-size:12px;';
             const optAuto = document.createElement('option');
             optAuto.value = '';
-            optAuto.textContent = '✨ 自动新建专属会话（LinkBase·' + curLabel + '）';
+            optAuto.textContent = '✨ 自动新建专属会话（随群名片命名）';
             sel.appendChild(optAuto);
             sessions.forEach(s => {
               const opt = document.createElement('option');
@@ -1829,8 +1829,46 @@ async function showDesktopBridges() {
               });
               refresh();
             });
+            const btnRen = document.createElement('button');
+            btnRen.className = 'btn-small';
+            btnRen.style.background = '#52c41a';
+            btnRen.textContent = '✏️ 同步改名';
+            btnRen.title = '直接修改选中的 OpenCode 会话标题';
+            btnRen.addEventListener('click', async () => {
+              const sid = sel.value || (curBind && curBind.session_id);
+              if (!sid) return alert('请先选择或新建一个 OpenCode 会话');
+              const oldTitle = (sessions.find(x => x.id === sid) || {}).title || (curBind && curBind.title) || 'LinkBase 1';
+              const newTitle = prompt('输入新的 OpenCode 会话名称（两边同步可见）：', oldTitle);
+              if (!newTitle || !newTitle.trim()) return;
+              const r = await fetch('/local/opencode/rename', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: sid, title: newTitle.trim() }),
+              });
+              const res = await r.json();
+              if (!r.ok) return alert('改名失败：' + (res.error || 'unknown'));
+              refresh();
+            });
+            const btnCreateSes = document.createElement('button');
+            btnCreateSes.className = 'btn-small';
+            btnCreateSes.style.background = '#722ed1';
+            btnCreateSes.textContent = '➕ 新建命名会话';
+            btnCreateSes.addEventListener('click', async () => {
+              const name = prompt('新建 OpenCode 专用会话名称：', b.bound_name || 'LinkBase 1');
+              if (!name || !name.trim()) return;
+              const r = await fetch('/local/opencode/create', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: name.trim(), group_key: curKey }),
+              });
+              const res = await r.json();
+              if (!r.ok) return alert('新建失败：' + (res.error || 'unknown'));
+              refresh();
+            });
             ctrl.appendChild(sel);
             ctrl.appendChild(btnBind);
+            ctrl.appendChild(btnRen);
+            ctrl.appendChild(btnCreateSes);
             ocRow.appendChild(ctrl);
           }).catch(() => { ocRow.textContent = '未检测到 OpenCode 会话接口'; });
         }
@@ -1849,7 +1887,11 @@ async function showDesktopBridges() {
   }
 
   await refresh();
-  desktopBridgeTimer = setInterval(refresh, 3000);
+  desktopBridgeTimer = setInterval(() => {
+    const ae = document.activeElement;
+    if (ae && body.contains(ae) && ae.tagName === 'SELECT') return;
+    refresh();
+  }, 4000);
 }
 
 async function archiveCurrentToLbase() {

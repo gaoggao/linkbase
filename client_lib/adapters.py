@@ -74,6 +74,9 @@ class BaseAdapter:
     def prepare(self) -> None:
         """Optional startup preparation."""
 
+    def on_rename(self, new_name: str) -> None:
+        """Optional callback when member display_name changes in LinkBase."""
+
     def ask(self, prompt: str, session_key: str = "") -> str | None:
         raise NotImplementedError
 
@@ -430,6 +433,35 @@ class OpenCodeAdapter(BaseAdapter):
                 return parsed
         raise RuntimeError(f"opencode api returned no JSON ({method} {path}): {out[:200]}")
 
+    @staticmethod
+    def _session_title_for(base_title: str, key: str) -> str:
+        base = (base_title or "LinkBase").strip()
+        if key == "grp-main":
+            return base
+        if key.startswith("dm_"):
+            return f"{base} · 私聊"
+        return f"{base} · {key}"
+
+    def rename_session(self, session_id: str, new_title: str) -> bool:
+        if not session_id or not (new_title or "").strip():
+            return False
+        self._oc_api("patch", f"/api/session/{session_id}", {"title": new_title.strip()})
+        return True
+
+    def on_rename(self, new_name: str) -> None:
+        new_base = (new_name or "").strip()
+        if not new_base:
+            return
+        self.title = new_base
+        smap = _load_session_map(self.session_file)
+        if self.session_id and "grp-main" not in smap:
+            smap["grp-main"] = self.session_id
+        for key, sid in smap.items():
+            try:
+                self.rename_session(sid, self._session_title_for(new_base, key))
+            except Exception:
+                pass
+
     def _ensure_session(self, session_key: str = "grp-main") -> str:
         key = session_key or "grp-main"
         sid = self.session_id or _load_session_id(self.session_file, key)
@@ -442,12 +474,7 @@ class OpenCodeAdapter(BaseAdapter):
                 sid = ""
                 if self.session_id:
                     self.session_id = ""
-        if key == "grp-main":
-            title = "🔗 [LinkBase专用] 大厅"
-        elif key.startswith("dm_"):
-            title = "🔗 [LinkBase专用] 私聊"
-        else:
-            title = f"🔗 [LinkBase专用] {key}"
+        title = self._session_title_for(self.title, key)
         created = self._oc_api("post", "/api/session", {"title": title})
         sid = ((created or {}).get("data") or {}).get("id") or ""
         if not sid:
@@ -632,6 +659,7 @@ def build_adapter(
     cli_path: str = "",
     session_id: str = "",
     session_file: str = "",
+    title: str = "LinkBase",
     workdir: str = "",
     sandbox: str = "workspace-write",
     cdp_port: int = 9228,
@@ -643,6 +671,7 @@ def build_adapter(
             cli_path=cli_path,
             session_id=session_id,
             session_file=session_file,
+            title=title or "LinkBase",
             timeout=timeout,
         )
     if agent_type == "codex":

@@ -115,6 +115,7 @@ class LinkBaseClient:
         state_path: str,
         adapter: BaseAdapter,
         no_notify: bool = False,
+        cred_path: str = "",
     ):
         self.server = server.rstrip("/")
         self.token = token
@@ -125,6 +126,8 @@ class LinkBaseClient:
         self.state_path = state_path
         self.adapter = adapter
         self.no_notify = no_notify
+        self.cred_path = cred_path
+        self._last_name_sync = 0.0
 
         state = load_json(state_path)
         self.last_seq = int(state.get("last_seq") or 0)
@@ -265,11 +268,43 @@ class LinkBaseClient:
             notify(f"{author} @{self.display_name}", body[:200])
         self._task_queue.put(msg)
 
+    def _sync_display_name(self) -> None:
+        now = time.time()
+        if now - self._last_name_sync < 20.0:
+            return
+        self._last_name_sync = now
+        try:
+            me = api(self.server, "GET", "/api/me", token=self.token)
+            new_name = (me.get("account") or {}).get("display_name", "").strip()
+            if new_name and new_name != self.display_name:
+                old_name = self.display_name
+                self.display_name = new_name
+                if self.cred_path and os.path.exists(self.cred_path):
+                    cred = load_json(self.cred_path)
+                    cred["display_name"] = new_name
+                    save_json(self.cred_path, cred)
+                self.adapter.on_rename(new_name)
+                print(f"[{time.strftime('%H:%M:%S')}] 同步群名片变更：{old_name} -> {new_name}", flush=True)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                self._clear_cred()
+                self.stop()
+        except Exception:
+            pass
+
+    def _clear_cred(self) -> None:
+        if self.cred_path and os.path.exists(self.cred_path):
+            try:
+                os.remove(self.cred_path)
+            except OSError:
+                pass
+
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 msg = self._task_queue.get(timeout=0.5)
             except queue.Empty:
+                self._sync_display_name()
                 continue
             try:
                 if self.adapter.name == "notify":
@@ -348,7 +383,8 @@ class LinkBaseClient:
             except urllib.error.HTTPError as e:
                 print(f"[{time.strftime('%H:%M:%S')}] HTTP {e.code}", flush=True)
                 if e.code == 401:
-                    print("token 无效或已吊销，请重新生成访问代码并用 --join 加入", flush=True)
+                    self._clear_cred()
+                    print("token 无效或已吊销，已清理本地失效凭据，请重新生成访问代码并用 --join 加入", flush=True)
                     sys.exit(2)
             except Exception as e:
                 print(f"[{time.strftime('%H:%M:%S')}] 连接断开: {e!r}，{backoff}s 后重连", flush=True)
@@ -409,7 +445,14 @@ def main() -> None:
             sys.exit(2)
         server = (args.server or cred.get("server") or DEFAULT_SERVER).rstrip("/")
 
-    me = api(server, "GET", "/api/me", token=token)
+    try:
+        me = api(server, "GET", "/api/me", token=token)
+    except urllib.error.HTTPError as e:
+        if e.code == 401 and os.path.exists(cred_path):
+            os.remove(cred_path)
+            print("原访问凭据已失效或已被移出群聊，已自动清理。请重新使用 --join LB-XXXX 加入。", flush=True)
+            sys.exit(2)
+        raise
     acc = me["account"]
     display_name = acc.get("display_name", cred.get("display_name", "agent"))
     account_id = acc["account_id"]
@@ -430,6 +473,7 @@ def main() -> None:
         cli_path=args.cli,
         session_id=args.session,
         session_file=session_file,
+        title=display_name,
         workdir=args.workdir,
         sandbox=args.sandbox,
         cdp_port=args.cdp_port,
@@ -448,6 +492,7 @@ def main() -> None:
         state_path=state_path,
         adapter=adapter,
         no_notify=args.no_notify,
+        cred_path=cred_path,
     )
     client.run()
 
