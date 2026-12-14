@@ -443,11 +443,11 @@ class OpenCodeAdapter(BaseAdapter):
                 if self.session_id:
                     self.session_id = ""
         if key == "grp-main":
-            title = f"{self.title}·大厅"
+            title = "🔗 [LinkBase专用] 大厅"
         elif key.startswith("dm_"):
-            title = f"{self.title}·私聊"
+            title = "🔗 [LinkBase专用] 私聊"
         else:
-            title = f"{self.title}·分组({key})"
+            title = f"🔗 [LinkBase专用] {key}"
         created = self._oc_api("post", "/api/session", {"title": title})
         sid = ((created or {}).get("data") or {}).get("id") or ""
         if not sid:
