@@ -442,7 +442,12 @@ class OpenCodeAdapter(BaseAdapter):
                 sid = ""
                 if self.session_id:
                     self.session_id = ""
-        title = f"{self.title} [{key}]" if key != "grp-main" else self.title
+        if key == "grp-main":
+            title = f"{self.title}·大厅"
+        elif key.startswith("dm_"):
+            title = f"{self.title}·私聊"
+        else:
+            title = f"{self.title}·分组({key})"
         created = self._oc_api("post", "/api/session", {"title": title})
         sid = ((created or {}).get("data") or {}).get("id") or ""
         if not sid:

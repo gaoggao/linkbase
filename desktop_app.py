@@ -209,6 +209,62 @@ def _check_lbase(lbase_url: str) -> bool:
         return False
 
 
+def _list_opencode_sessions(limit: int = 30) -> list[dict]:
+    """读取本机 OpenCode 桌面端顶层会话列表（对应左侧栏会话标题）。"""
+    try:
+        from client_lib.adapters import find_opencode_cli
+        cli = find_opencode_cli()
+        proc = subprocess.run(
+            [cli, "api", "get", "/api/session", "--param", f"limit={limit}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            return []
+        for line in reversed((proc.stdout or "").splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                data = json.loads(line).get("data") or []
+                top = [
+                    {
+                        "id": s["id"],
+                        "title": s.get("title") or s["id"],
+                        "updated": (s.get("time") or {}).get("updated") or 0,
+                        "directory": ((s.get("location") or {}).get("directory") or ""),
+                    }
+                    for s in data
+                    if not s.get("parentID") and s.get("id")
+                ]
+                top.sort(key=lambda x: x["updated"], reverse=True)
+                return top
+    except Exception:
+        pass
+    return []
+
+
+def _opencode_session_path() -> str:
+    return os.path.join(CRED_DIR, "opencode_session_opencode.json")
+
+
+def _get_opencode_bindings() -> dict[str, str]:
+    try:
+        from client_lib.adapters import _load_session_map
+        return _load_session_map(_opencode_session_path())
+    except Exception:
+        return {}
+
+
+def _set_opencode_binding(group_key: str, session_id: str) -> dict[str, str]:
+    from client_lib.adapters import _save_session_id, _load_session_map
+    path = _opencode_session_path()
+    _save_session_id(path, (session_id or "").strip(), (group_key or "grp-main").strip())
+    return _load_session_map(path)
+
+
 def _archive_to_lbase(lbase_url: str, title: str, body: str) -> dict:
     payload = json.dumps(
         {
@@ -679,6 +735,18 @@ def make_handler(
                     "bridges": manager.status_list(),
                 })
                 return True
+            if self.path == "/local/opencode/sessions":
+                sessions = _list_opencode_sessions()
+                bindings = _get_opencode_bindings()
+                title_map = {s["id"]: s["title"] for s in sessions}
+                self._send_json(200, {
+                    "sessions": sessions,
+                    "bindings": {
+                        k: {"session_id": sid, "title": title_map.get(sid, sid)}
+                        for k, sid in bindings.items()
+                    },
+                })
+                return True
             return False
 
         def _handle_local_post(self) -> bool:
@@ -719,6 +787,18 @@ def make_handler(
                 data = json.loads(self._read_body().decode("utf-8") or "{}")
                 enabled = _set_autostart(bool(data.get("enabled")), autostart_path)
                 self._send_json(200, {"ok": True, "autostart": enabled})
+                return True
+
+            if self.path == "/local/opencode/bind":
+                try:
+                    data = json.loads(self._read_body().decode("utf-8") or "{}")
+                    bindings = _set_opencode_binding(
+                        data.get("group_key") or "grp-main",
+                        data.get("session_id") or "",
+                    )
+                    self._send_json(200, {"ok": True, "bindings": bindings})
+                except Exception as e:
+                    self._send_json(400, {"error": str(e)})
                 return True
 
             if self.path == "/local/quit":

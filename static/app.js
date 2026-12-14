@@ -160,7 +160,7 @@ function setWebAdminMode(active) {
     }
   }
   if (btnModalAdmin) {
-    btnModalAdmin.style.display = (currentUser && currentUser.role === 'boss' && !webAdminActive) ? 'inline-block' : 'none';
+    btnModalAdmin.style.display = (isDesktopApp && currentUser && currentUser.role === 'boss') ? 'inline-block' : 'none';
   }
   if (logoEl) {
     logoEl.textContent = webAdminActive ? 'LinkBase · 服务端管理后台' : 'LinkBase · Team Space';
@@ -1783,6 +1783,57 @@ async function showDesktopBridges() {
           head.appendChild(btnStart);
         }
         card.appendChild(head);
+
+        if (b.id === 'opencode') {
+          const ocRow = document.createElement('div');
+          ocRow.style.cssText = 'margin-top:8px;padding-top:8px;border-top:1px dashed #e6ebf1;font-size:12px;color:#555;';
+          ocRow.textContent = '正在读取本机 OpenCode 会话列表...';
+          card.appendChild(ocRow);
+          fetch('/local/opencode/sessions').then(r => r.json()).then(ocData => {
+            ocRow.innerHTML = '';
+            const sessions = ocData.sessions || [];
+            const bindings = ocData.bindings || {};
+            const curKey = (currentGroup && currentGroup.group_id) ? currentGroup.group_id : 'grp-main';
+            const curLabel = (currentGroup && currentGroup.name) ? currentGroup.name : '大厅';
+            const curBind = bindings[curKey];
+
+            const lbl = document.createElement('div');
+            lbl.style.marginBottom = '6px';
+            lbl.innerHTML = '当前场景「<strong>' + escapeHtml(curLabel) + '</strong>」绑定的 OpenCode 会话：' +
+              (curBind ? ('<span style="color:#1677ff;font-weight:600;">' + escapeHtml(curBind.title) + '</span> <code style="font-size:11px;color:#888;">(' + escapeHtml(curBind.session_id) + ')</code>') : '<span style="color:#999;">尚未绑定（收到首条消息时自动新建）</span>');
+            ocRow.appendChild(lbl);
+
+            const ctrl = document.createElement('div');
+            ctrl.style.cssText = 'display:flex;gap:8px;align-items:center;';
+            const sel = document.createElement('select');
+            sel.style.cssText = 'flex:1;padding:4px 8px;border:1px solid #d9d9d9;border-radius:4px;font-size:12px;';
+            const optAuto = document.createElement('option');
+            optAuto.value = '';
+            optAuto.textContent = '✨ 自动新建专属会话（LinkBase·' + curLabel + '）';
+            sel.appendChild(optAuto);
+            sessions.forEach(s => {
+              const opt = document.createElement('option');
+              opt.value = s.id;
+              opt.textContent = s.title + ' (' + s.id.slice(0, 14) + '...)';
+              if (curBind && curBind.session_id === s.id) opt.selected = true;
+              sel.appendChild(opt);
+            });
+            const btnBind = document.createElement('button');
+            btnBind.className = 'btn-small';
+            btnBind.textContent = '切换绑定';
+            btnBind.addEventListener('click', async () => {
+              await fetch('/local/opencode/bind', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ group_key: curKey, session_id: sel.value }),
+              });
+              refresh();
+            });
+            ctrl.appendChild(sel);
+            ctrl.appendChild(btnBind);
+            ocRow.appendChild(ctrl);
+          }).catch(() => { ocRow.textContent = '未检测到 OpenCode 会话接口'; });
+        }
 
         if (b.logs && b.logs.length > 0) {
           const pre = document.createElement('div');
