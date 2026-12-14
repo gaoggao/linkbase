@@ -291,6 +291,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 /* 扩展规则（保留旧覆盖兼容并清理冲突） */
 .dm-avatar.offline img { filter: grayscale(100%); opacity: 0.5; }
 
+/* 香港网页端全屏管理后台 */
+.web-admin-page { min-height: calc(100vh - 57px); background: #f3f5f8; padding: 22px 24px; }
+.web-admin-inner { max-width: 1120px; margin: 0 auto; background: #fff; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.06); overflow: hidden; }
+.web-admin-head { padding: 18px 24px; border-bottom: 1px solid #eceff4; display: flex; justify-content: space-between; align-items: center; }
+.web-admin-head h2 { font-size: 18px; color: #1e293b; margin-bottom: 4px; }
+.web-admin-sub { font-size: 12.5px; color: #64748b; }
+.web-admin-tabs { padding: 0 16px; background: #fafbfc; }
+.web-admin-content { padding: 20px 24px; min-height: 420px; }
+
 /* QQ 风格分组、私聊、图标与右键菜单扩展 */
 .sidebar { width: 270px; }
 .section-label { font-size: 11px; color: #8c96a4; font-weight: 600; padding: 8px 8px 4px; letter-spacing: 0.5px; }

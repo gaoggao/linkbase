@@ -88,6 +88,9 @@ function showLogin() {
   if (pollTimer) clearInterval(pollTimer);
 }
 
+let isDesktopApp = false;
+let webAdminActive = false;
+
 function showMain() {
   document.querySelectorAll('.view').forEach(v => v.style.display = 'none');
   document.getElementById('main-view').style.display = 'block';
@@ -114,17 +117,62 @@ function showMain() {
     listenersInitialized = true;
   }
   loadAvatars();
+
+  // 公网网页端默认直接进「服务端管理后台」；本地桌面端默认直接进 QQ 群聊控制台
+  const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '';
+  const isLocalHost = host === '127.0.0.1' || host === 'localhost';
+  if (!isLocalHost && currentUser.role === 'boss') {
+    setWebAdminMode(true);
+  } else {
+    setWebAdminMode(false);
+  }
   detectDesktopMode();
   
   // 显示对话流程引导（首次登录显示）
   if (!localStorage.getItem('linkbase-hint-shown')) {
-    document.getElementById('agent-hint').style.display = 'flex';
+    const hintEl = document.getElementById('agent-hint');
+    if (hintEl) hintEl.style.display = 'flex';
     localStorage.setItem('linkbase-hint-shown', '1');
   }
   
   loadGroups();
   loadUnread();
   startPolling();
+}
+
+function setWebAdminMode(active) {
+  webAdminActive = !!active && currentUser && currentUser.role === 'boss';
+  const webPage = document.getElementById('web-admin-page');
+  const mainLayout = document.getElementById('main-layout') || document.querySelector('.main-layout');
+  const btnToggle = document.getElementById('btn-toggle-workspace');
+  const btnModalAdmin = document.getElementById('btn-admin');
+  const logoEl = document.getElementById('topbar-logo') || document.querySelector('.logo');
+
+  if (webPage) webPage.style.display = webAdminActive ? 'block' : 'none';
+  if (mainLayout) mainLayout.style.display = webAdminActive ? 'none' : 'flex';
+
+  if (btnToggle) {
+    if (!isDesktopApp && currentUser && currentUser.role === 'boss') {
+      btnToggle.style.display = 'inline-block';
+      btnToggle.textContent = webAdminActive ? '💬 临时网页聊天' : '🛠️ 返回管理后台';
+    } else {
+      btnToggle.style.display = 'none';
+    }
+  }
+  if (btnModalAdmin) {
+    btnModalAdmin.style.display = (currentUser && currentUser.role === 'boss' && !webAdminActive) ? 'inline-block' : 'none';
+  }
+  if (logoEl) {
+    logoEl.textContent = webAdminActive ? 'LinkBase · 服务端管理后台' : 'LinkBase · Team Space';
+  }
+  if (webAdminActive) {
+    const firstTab = document.querySelector('#web-admin-page .tab');
+    showWebAdminTab('overview', firstTab || null);
+  }
+}
+
+function toggleWebWorkspace() {
+  setWebAdminMode(!webAdminActive);
 }
 
 // ---------- 初始化 ----------
@@ -795,6 +843,7 @@ function openGroupContextMenu(e, g) {
 
 async function openDM(accountId) {
   try {
+    if (webAdminActive) setWebAdminMode(false);
     const res = await api('/api/dm/' + accountId, { method: 'POST' });
     await loadGroups();
     const gid = (res && res.group_id) || (res && res.group && res.group.group_id);
@@ -913,10 +962,7 @@ async function setAccountAvatar(accountId, avatarKey) {
     if (messageCache.length > 0) {
       renderMessages(messageCache, false);
     }
-    const ac = document.getElementById('admin-content');
-    if (ac && document.getElementById('admin-modal').style.display === 'flex') {
-      loadAdminAccounts(ac);
-    }
+    refreshVisibleAdminAccounts();
   } catch (e) {
     alert('更换图标失败：' + e.message);
   }
@@ -1373,14 +1419,14 @@ function closeAdmin() {
   document.getElementById('admin-modal').style.display = 'none';
 }
 
-async function showAdminTab(tab, btnEl = null) {
-  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+async function renderAdminTabInto(tab, btnEl, containerSelector, contentId) {
+  document.querySelectorAll(containerSelector + ' .tab').forEach(t => t.classList.remove('active'));
   if (btnEl && btnEl.classList) {
     btnEl.classList.add('active');
   } else if (typeof event !== 'undefined' && event && event.target && event.target.classList) {
     event.target.classList.add('active');
   }
-  const content = document.getElementById('admin-content');
+  const content = document.getElementById(contentId);
   if (!content) return;
   content.innerHTML = '<p>加载中...</p>';
   try {
@@ -1400,6 +1446,27 @@ async function showAdminTab(tab, btnEl = null) {
   } catch (e) {
     content.innerHTML = '<p class="error-box">加载失败：' + escapeHtml(e.message) + '</p>';
   }
+}
+
+function refreshVisibleAdminAccounts() {
+  const modal = document.getElementById('admin-modal');
+  const ac = document.getElementById('admin-content');
+  if (ac && modal && modal.style.display === 'flex') {
+    loadAdminAccounts(ac);
+  }
+  const webPage = document.getElementById('web-admin-page');
+  const wc = document.getElementById('web-admin-content');
+  if (wc && webPage && webPage.style.display !== 'none') {
+    loadAdminAccounts(wc);
+  }
+}
+
+async function showAdminTab(tab, btnEl = null) {
+  return renderAdminTabInto(tab, btnEl, '#admin-modal', 'admin-content');
+}
+
+async function showWebAdminTab(tab, btnEl = null) {
+  return renderAdminTabInto(tab, btnEl, '#web-admin-page', 'web-admin-content');
 }
 
 async function loadAdminOverview(content) {
@@ -1580,6 +1647,8 @@ async function detectDesktopMode() {
     if (!resp.ok) return;
     const data = await resp.json();
     if (!data || !data.desktop) return;
+    isDesktopApp = true;
+    setWebAdminMode(false);
     const b1 = document.getElementById('btn-local-bridges');
     const b2 = document.getElementById('btn-archive-lbase');
     if (b1) b1.style.display = 'inline-block';
@@ -1629,10 +1698,30 @@ async function showDesktopBridges() {
       const data = await resp.json();
       body.innerHTML = '';
 
-      const statusBar = document.createElement('p');
-      statusBar.style.cssText = 'font-size:12px;color:#666;margin-bottom:12px;';
-      statusBar.textContent = '远端服务器：' + data.server_url + ' | LBase 本地记忆库：' + (data.lbase_online ? '🟢 在线' : '⚪ 未启动');
-      body.appendChild(statusBar);
+      const statusRow = document.createElement('div');
+      statusRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;font-size:12px;color:#555;';
+      const statusBar = document.createElement('span');
+      statusBar.textContent = '网关：' + data.server_url +
+        ' · LBase：' + (data.lbase_online ? '🟢 在线' : '⚪ 未启动') +
+        ' · 本机免登：' + (data.auto_login_saved ? '🟢 已记住' : '⚪ 未保存');
+      const autoLabel = document.createElement('label');
+      autoLabel.style.cssText = 'display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !!data.autostart;
+      chk.addEventListener('change', async () => {
+        await fetch('/local/autostart', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: chk.checked }),
+        });
+        refresh();
+      });
+      autoLabel.appendChild(chk);
+      autoLabel.appendChild(document.createTextNode('开机自启（后台托盘）'));
+      statusRow.appendChild(statusBar);
+      statusRow.appendChild(autoLabel);
+      body.appendChild(statusRow);
 
       (data.bridges || []).forEach(b => {
         const card = document.createElement('div');
@@ -2180,8 +2269,7 @@ async function changeAccountState(accountId, displayName, currentState) {
       method: 'PATCH',
       body: JSON.stringify({ state: newState })
     });
-    alert('状态已更改');
-    loadAdminAccounts(document.getElementById('admin-content'));
+    refreshVisibleAdminAccounts();
 
   } catch (e) {
     alert('更改失败：' + e.message);
@@ -2198,6 +2286,7 @@ async function renameAccount(accountId, oldName) {
     });
     // 直接刷新，不弹提示
     await loadGroups();
+    refreshVisibleAdminAccounts();
   } catch (e) {
     alert('改名失败：' + e.message);
   }
@@ -2208,8 +2297,7 @@ async function kickAccount(accountId, displayName) {
   try {
     await api('/api/accounts/' + accountId + '/kick', { method: 'POST' });
     await loadGroups();
-    const ac = document.getElementById('admin-content');
-    if (ac && document.getElementById('admin-modal').style.display === 'flex') loadAdminAccounts(ac);
+    refreshVisibleAdminAccounts();
   } catch (e) {
     alert('移出失败：' + e.message);
   }

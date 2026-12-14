@@ -60,11 +60,12 @@
       <!-- 顶部栏 -->
       <header class="topbar">
         <div class="topbar-left">
-          <span class="logo">LinkBase · Team Space</span>
+          <span class="logo" id="topbar-logo">LinkBase · Team Space</span>
           <span id="quota-warning" class="quota-warning" style="display:none;"></span>
         </div>
         <div class="topbar-right">
           <span id="unread-badge" class="unread-badge" style="display:none;"></span>
+          <button class="btn-secondary" onclick="toggleWebWorkspace()" id="btn-toggle-workspace" style="display:none;">💬 临时网页聊天</button>
           <button class="btn-secondary" onclick="showDesktopBridges()" id="btn-local-bridges" style="display:none;">🔌 本地 Agent 桥接</button>
           <button class="btn-secondary" onclick="archiveCurrentToLbase()" id="btn-archive-lbase" style="display:none;">📚 存入 LBase</button>
           <span id="user-name" class="user-name"></span>
@@ -74,8 +75,29 @@
         </div>
       </header>
 
+      <!-- 服务端全屏管理后台（公网网页端老板默认视图） -->
+      <section id="web-admin-page" class="web-admin-page" style="display:none;">
+        <div class="web-admin-inner">
+          <div class="web-admin-head">
+            <div>
+              <h2>🛠️ LinkBase 服务端管理后台</h2>
+              <p class="web-admin-sub">管理服务器成员、分组授权、访问代码与全量审计导出（日常对话与 Agent 调度请使用本机桌面客户端）</p>
+            </div>
+          </div>
+          <div class="modal-tabs web-admin-tabs">
+            <button class="tab active" onclick="showWebAdminTab('overview', this)">总览</button>
+            <button class="tab" onclick="showWebAdminTab('accounts', this)">成员与分组</button>
+            <button class="tab" onclick="showWebAdminTab('invites', this)">访问代码</button>
+            <button class="tab" onclick="showWebAdminTab('audit', this)">审计</button>
+            <button class="tab" onclick="showWebAdminTab('stats', this)">统计</button>
+            <button class="tab" onclick="showWebAdminTab('export', this)">导出</button>
+          </div>
+          <div id="web-admin-content" class="web-admin-content"></div>
+        </div>
+      </section>
+
       <!-- 主体：左侧分组 + 右侧消息 -->
-      <div class="main-layout">
+      <div class="main-layout" id="main-layout">
         <!-- 左侧：分组列表 -->
         <aside class="sidebar">
           <div class="sidebar-header">

@@ -3,6 +3,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
+import base64
 import json
 import mimetypes
 import os
@@ -23,6 +24,16 @@ CRED_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
 DEFAULT_SERVER = os.environ.get("LINKBASE_SERVER", "https://team.ruilvs.com")
 DEFAULT_LBASE_URL = os.environ.get("LBASE_URL", "http://127.0.0.1:41729")
 DEFAULT_PORT = 18787
+SESSION_FILE = os.path.join(CRED_DIR, "boss_session.json")
+STARTUP_BAT = os.path.join(
+    os.environ.get("APPDATA", ""),
+    "Microsoft",
+    "Windows",
+    "Start Menu",
+    "Programs",
+    "Startup",
+    "LinkBaseDesktop.bat",
+)
 
 AGENT_CATALOG = [
     {"id": "opencode", "label": "OpenCode", "avatar": "/icons/agents/opencode.svg", "default_name": "OpenCode"},
@@ -222,6 +233,272 @@ def _archive_to_lbase(lbase_url: str, title: str, body: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+class SessionStore:
+    """持久化本机老板登录态，重启桌面端后免重复输入密码。"""
+
+    def __init__(self, path: str = SESSION_FILE, server_url: str = DEFAULT_SERVER):
+        self.path = path
+        self.server_url = server_url.rstrip("/")
+        self._lock = threading.Lock()
+        self._data: dict = {}
+        self._load()
+
+    def _load(self) -> None:
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if isinstance(d, dict) and d.get("server") == self.server_url:
+                    self._data = d
+            except Exception:
+                self._data = {}
+
+    def _save(self) -> None:
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self._data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    def get_cookie(self) -> str:
+        with self._lock:
+            return self._data.get("cookie") or ""
+
+    def get_account_id(self) -> str:
+        with self._lock:
+            return self._data.get("account_id") or ""
+
+    def save_login(self, cookie_pair: str, account_id: str = "", display_name: str = "") -> None:
+        if not cookie_pair or "=" not in cookie_pair:
+            return
+        with self._lock:
+            self._data = {
+                "server": self.server_url,
+                "cookie": cookie_pair,
+                "account_id": account_id or self._data.get("account_id", ""),
+                "display_name": display_name or self._data.get("display_name", ""),
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime()),
+            }
+            self._save()
+
+    def update_account(self, account_id: str, display_name: str = "") -> None:
+        with self._lock:
+            if not self._data.get("cookie"):
+                return
+            self._data["account_id"] = account_id
+            if display_name:
+                self._data["display_name"] = display_name
+            self._save()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data = {}
+            try:
+                if os.path.exists(self.path):
+                    os.remove(self.path)
+            except OSError:
+                pass
+
+
+class TrayHost:
+    """Windows 原生系统托盘图标 + 气泡弹窗 + 右键菜单（零第三方依赖）。"""
+
+    def __init__(self, on_open, on_quit):
+        self.on_open = on_open
+        self.on_quit = on_quit
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+        self._stopped = False
+
+    def start(self) -> None:
+        if os.name != "nt":
+            return
+        ps_script = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bmp = New-Object System.Drawing.Bitmap(32, 32)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.SmoothingMode = 'AntiAlias'
+$g.Clear([System.Drawing.Color]::FromArgb(22, 119, 255))
+$font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+$brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+$g.DrawString('L', $font, $brush, 6, 3)
+$g.Dispose()
+$icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+
+$notify = New-Object System.Windows.Forms.NotifyIcon
+$notify.Icon = $icon
+$notify.Text = 'LinkBase 桌面控制台'
+$notify.Visible = $true
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$itemOpen = $menu.Items.Add('打开 LinkBase 主窗口')
+$itemOpen.Add_Click({ [Console]::Out.WriteLine('OPEN'); [Console]::Out.Flush() })
+$itemExit = $menu.Items.Add('退出 LinkBase 桌面端')
+$itemExit.Add_Click({
+  [Console]::Out.WriteLine('EXIT'); [Console]::Out.Flush()
+  $notify.Visible = $false
+  [System.Windows.Forms.Application]::Exit()
+})
+$notify.ContextMenuStrip = $menu
+$notify.Add_DoubleClick({ [Console]::Out.WriteLine('OPEN'); [Console]::Out.Flush() })
+
+$reader = [System.Threading.ThreadStart]{
+  while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line -or $line -eq 'QUIT') {
+      $notify.Visible = $false
+      [System.Windows.Forms.Application]::Exit()
+      break
+    }
+    if ($line.StartsWith('BALLOON|')) {
+      $parts = $line.Split('|', 3)
+      if ($parts.Length -eq 3) {
+        $t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[1]))
+        $b = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($parts[2]))
+        $notify.ShowBalloonTip(6000, $t, $b, [System.Windows.Forms.ToolTipIcon]::Info)
+      }
+    }
+  }
+}
+$th = New-Object System.Threading.Thread($reader)
+$th.IsBackground = $true
+$th.Start()
+[System.Windows.Forms.Application]::Run()
+"""
+        try:
+            b64 = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            self._proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", b64],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            threading.Thread(target=self._read_events, daemon=True).start()
+        except Exception:
+            self._proc = None
+
+    def _read_events(self) -> None:
+        proc = self._proc
+        if not proc or not proc.stdout:
+            return
+        for line in proc.stdout:
+            ev = line.strip()
+            if ev == "OPEN":
+                threading.Thread(target=self.on_open, daemon=True).start()
+            elif ev == "EXIT":
+                threading.Thread(target=self.on_quit, daemon=True).start()
+                break
+
+    def notify(self, title: str, body: str) -> None:
+        with self._lock:
+            proc = self._proc
+            if self._stopped or not proc or proc.poll() is not None or not proc.stdin:
+                return
+            t_b64 = base64.b64encode((title or "LinkBase")[:60].encode("utf-8")).decode("ascii")
+            b_b64 = base64.b64encode((body or "")[:180].encode("utf-8")).decode("ascii")
+            try:
+                proc.stdin.write(f"BALLOON|{t_b64}|{b_b64}\n")
+                proc.stdin.flush()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            proc = self._proc
+            if proc and proc.poll() is None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.write("QUIT\n")
+                        proc.stdin.flush()
+                except Exception:
+                    pass
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+
+def _is_autostart_enabled(bat_path: str = STARTUP_BAT) -> bool:
+    return bool(bat_path and os.path.exists(bat_path))
+
+
+def _set_autostart(enabled: bool, bat_path: str = STARTUP_BAT) -> bool:
+    if not bat_path:
+        return False
+    if enabled:
+        os.makedirs(os.path.dirname(bat_path), exist_ok=True)
+        content = (
+            "@echo off\r\n"
+            f'cd /d "{ROOT_DIR}"\r\n'
+            f'start "" /min "{sys.executable}" desktop_app.py --tray-only\r\n'
+        )
+        with open(bat_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return True
+    if os.path.exists(bat_path):
+        os.remove(bat_path)
+    return False
+
+
+class InboxWatcher:
+    """后台监听新回复并在桌面右下角弹系统气泡通知。"""
+
+    def __init__(self, server_url: str, session_store: SessionStore, tray: TrayHost):
+        self.server_url = server_url.rstrip("/")
+        self.session_store = session_store
+        self.tray = tray
+        self._stop = threading.Event()
+        self._last_seq = 0
+        self._initialized = False
+
+    def start(self) -> None:
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(3.5):
+            cookie = self.session_store.get_cookie()
+            if not cookie:
+                self._initialized = False
+                continue
+            try:
+                url = f"{self.server_url}/api/messages/inbox?since_seq={self._last_seq}&limit=20"
+                req = urllib.request.Request(url, headers={"Cookie": cookie})
+                with _PROXY_OPENER.open(req, timeout=8.0) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                max_seq = int(data.get("max_seq") or 0)
+                if not self._initialized:
+                    self._last_seq = max_seq
+                    self._initialized = True
+                    continue
+                my_id = self.session_store.get_account_id()
+                for m in data.get("messages") or []:
+                    seq = int(m.get("seq") or 0)
+                    if seq > self._last_seq:
+                        self._last_seq = seq
+                    if m.get("is_deleted") or m.get("kind") == "system":
+                        continue
+                    if my_id and m.get("author_id") == my_id:
+                        continue
+                    who = m.get("author_name") or "成员"
+                    prefix = "[私聊] " if m.get("group_kind") == "dm" else ""
+                    preview = "[图片/文件]" if m.get("kind") == "file" else (m.get("body") or "")
+                    self.tray.notify(f"{prefix}{who}", preview)
+                if max_seq > self._last_seq:
+                    self._last_seq = max_seq
+            except Exception:
+                pass
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -230,8 +507,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _PROXY_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def make_handler(server_url: str, lbase_url: str, manager: BridgeManager):
+def make_handler(
+    server_url: str,
+    lbase_url: str,
+    manager: BridgeManager,
+    session_store: SessionStore | None = None,
+    on_quit=None,
+    autostart_path: str = STARTUP_BAT,
+):
     upstream = server_url.rstrip("/")
+    store = session_store or SessionStore(os.path.join(CRED_DIR, "boss_session.json"), upstream)
 
     class DesktopHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -287,6 +572,14 @@ def make_handler(server_url: str, lbase_url: str, manager: BridgeManager):
                 if v:
                     headers[h] = v
 
+            # 本机免登注入：浏览器缓存缺失或重开端口时，自动附带已保存的本机老板 Cookie
+            raw_cookie = headers.get("Cookie", "")
+            saved_cookie = store.get_cookie()
+            used_saved_cookie = False
+            if saved_cookie and "team_session=" not in raw_cookie:
+                headers["Cookie"] = f"{raw_cookie}; {saved_cookie}".strip("; ")
+                used_saved_cookie = True
+
             # /api/events SSE 流式透传
             if self.path.startswith("/api/events"):
                 req = urllib.request.Request(target, headers=headers, method=method)
@@ -321,6 +614,7 @@ def make_handler(server_url: str, lbase_url: str, manager: BridgeManager):
                 return
 
             self.send_response(status)
+            sent_cookie = False
             for k, v in resp_headers.items():
                 kl = k.lower()
                 if kl in ("transfer-encoding", "connection", "content-encoding", "content-length"):
@@ -328,7 +622,34 @@ def make_handler(server_url: str, lbase_url: str, manager: BridgeManager):
                 if kl == "set-cookie":
                     # 剥离 Secure 以便 http://127.0.0.1 正常写入登录态 Cookie
                     v = re.sub(r";\s*Secure\b", "", v, flags=re.IGNORECASE)
+                    sent_cookie = True
+                    # 抓取登录/初始化下发的 Cookie 存到本地，供下次免登直进
+                    if status == 200 and (self.path.startswith("/api/login") or self.path.startswith("/api/setup")):
+                        m_ck = re.match(r"\s*([^;\s]+=[^;\s]+)", v)
+                        if m_ck:
+                            try:
+                                j = json.loads(raw.decode("utf-8"))
+                                acc = j.get("account") or {}
+                                store.save_login(m_ck.group(1), acc.get("account_id", ""), acc.get("display_name", ""))
+                            except Exception:
+                                store.save_login(m_ck.group(1))
                 self.send_header(k, v)
+
+            # 本机免登补种 Cookie 到新打开的桌面浏览器上下文
+            if status == 200 and used_saved_cookie and not sent_cookie and self.path.startswith("/api/me"):
+                self.send_header("Set-Cookie", f"{saved_cookie}; Path=/; HttpOnly; SameSite=Lax")
+                try:
+                    acc = (json.loads(raw.decode("utf-8")) or {}).get("account") or {}
+                    if acc.get("account_id"):
+                        store.update_account(acc["account_id"], acc.get("display_name", ""))
+                except Exception:
+                    pass
+
+            if self.path.startswith("/api/logout") and status < 400:
+                store.clear()
+            elif self.path.startswith("/api/me") and status == 401 and used_saved_cookie:
+                store.clear()
+
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -340,6 +661,8 @@ def make_handler(server_url: str, lbase_url: str, manager: BridgeManager):
                     "server_url": upstream,
                     "lbase_url": lbase_url,
                     "lbase_online": _check_lbase(lbase_url),
+                    "auto_login_saved": bool(store.get_cookie()),
+                    "autostart": _is_autostart_enabled(autostart_path),
                     "bridges": manager.status_list(),
                 })
                 return True
@@ -377,6 +700,18 @@ def make_handler(server_url: str, lbase_url: str, manager: BridgeManager):
                     self._send_json(200, {"ok": True, "lbase": res})
                 except Exception as e:
                     self._send_json(502, {"error": f"写入 LBase 失败：{e}"})
+                return True
+
+            if self.path == "/local/autostart":
+                data = json.loads(self._read_body().decode("utf-8") or "{}")
+                enabled = _set_autostart(bool(data.get("enabled")), autostart_path)
+                self._send_json(200, {"ok": True, "autostart": enabled})
+                return True
+
+            if self.path == "/local/quit":
+                self._send_json(200, {"ok": True})
+                if on_quit:
+                    threading.Timer(0.1, on_quit).start()
                 return True
             return False
 
@@ -438,18 +773,39 @@ def main() -> None:
     ap.add_argument("--lbase", default=DEFAULT_LBASE_URL, help=f"LBase 记忆库地址（默认 {DEFAULT_LBASE_URL}）")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"本地监听端口（默认 {DEFAULT_PORT}）")
     ap.add_argument("--no-browser", action="store_true", help="仅启动服务不自动弹窗")
+    ap.add_argument("--tray-only", action="store_true", help="仅在后台系统托盘常驻，不主动弹窗")
+    ap.add_argument("--no-tray", action="store_true", help="禁用系统托盘图标")
     args = ap.parse_args()
 
     port = _pick_port(args.port)
-    manager = BridgeManager(args.server)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(args.server, args.lbase, manager))
-    httpd.daemon_threads = True
-
     url = f"http://127.0.0.1:{port}/"
+    manager = BridgeManager(args.server)
+    store = SessionStore(SESSION_FILE, args.server)
+    httpd_ref: list[ThreadingHTTPServer] = []
+
+    def do_quit() -> None:
+        manager.stop_all()
+        if httpd_ref:
+            threading.Thread(target=httpd_ref[0].shutdown, daemon=True).start()
+
+    tray = TrayHost(on_open=lambda: launch_window(url), on_quit=do_quit)
+    watcher = InboxWatcher(args.server, store, tray)
+
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", port),
+        make_handler(args.server, args.lbase, manager, session_store=store, on_quit=do_quit),
+    )
+    httpd.daemon_threads = True
+    httpd_ref.append(httpd)
+
     print(f"LinkBase 本地桌面端已启动：{url}", flush=True)
     print(f"远端服务器：{args.server} | LBase：{args.lbase}", flush=True)
 
-    if not args.no_browser:
+    if not args.no_tray:
+        tray.start()
+        watcher.start()
+
+    if not args.no_browser and not args.tray_only:
         threading.Timer(0.5, launch_window, args=(url,)).start()
 
     try:
@@ -457,6 +813,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n正在关闭本地桥接与桌面服务...", flush=True)
     finally:
+        watcher.stop()
+        tray.stop()
         manager.stop_all()
         httpd.shutdown()
 
