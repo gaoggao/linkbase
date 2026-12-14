@@ -128,6 +128,7 @@ class LinkBaseClient:
         self.no_notify = no_notify
         self.cred_path = cred_path
         self._last_name_sync = 0.0
+        self._last_fallback_scan = 0.0
 
         state = load_json(state_path)
         self.last_seq = int(state.get("last_seq") or 0)
@@ -270,7 +271,7 @@ class LinkBaseClient:
 
     def _sync_display_name(self) -> None:
         now = time.time()
-        if now - self._last_name_sync < 20.0:
+        if now - self._last_name_sync < 5.0:
             return
         self._last_name_sync = now
         try:
@@ -292,6 +293,18 @@ class LinkBaseClient:
         except Exception:
             pass
 
+    def _fallback_catchup(self) -> None:
+        """低频兜底巡检（60s）：防止 SSE 长连接期间偶发丢包或模型恢复后漏收消息。"""
+        now = time.time()
+        if now - self._last_fallback_scan < 60.0:
+            return
+        self._last_fallback_scan = now
+        if self.last_seq > 0:
+            try:
+                self.catch_up()
+            except Exception:
+                pass
+
     def _clear_cred(self) -> None:
         if self.cred_path and os.path.exists(self.cred_path):
             try:
@@ -305,6 +318,7 @@ class LinkBaseClient:
                 msg = self._task_queue.get(timeout=0.5)
             except queue.Empty:
                 self._sync_display_name()
+                self._fallback_catchup()
                 continue
             try:
                 if self.adapter.name == "notify":
@@ -425,7 +439,10 @@ def main() -> None:
         server = (args.server or DEFAULT_SERVER).rstrip("/")
         default_names = {"opencode": "OpenCode", "codex": "Codex", "doubao": "豆包"}
         name = args.name or default_names.get(args.agent, "agent")
-        r = api(server, "POST", "/api/agent/join", body={"access_code": args.join.strip(), "display_name": name})
+        join_body = {"access_code": args.join.strip(), "display_name": name}
+        if args.agent in ("opencode", "codex", "doubao"):
+            join_body["avatar_key"] = args.agent
+        r = api(server, "POST", "/api/agent/join", body=join_body)
         token = r["token"]
         cred = {
             "server": server,

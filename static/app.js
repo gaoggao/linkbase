@@ -1767,9 +1767,10 @@ async function showDesktopBridges() {
             let code = '';
             let name = b.default_name;
             if (!b.joined) {
-              code = prompt('请输入从「+ 加入 Agent」获得的访问代码（LB-XXXX）：');
+              code = prompt('请输入从「+ Agent」获得的访问代码（LB-XXXX）：');
               if (!code || !code.trim()) return;
-              name = prompt('显示名称：', b.default_name) || b.default_name;
+              const defName = b.id === 'opencode' ? 'LinkBase 1' : b.default_name;
+              name = prompt('给这个成员起个辨识名（已有 ' + b.label + ' 专属图标，可直接起用途名；以后改名片也会同步改它里面的会话名）：', defName) || defName;
             }
             const r = await fetch('/local/bridge/start', {
               method: 'POST',

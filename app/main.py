@@ -653,14 +653,14 @@ async def agent_join(request: Request):
     body = await request.json()
     access_code = body.get("access_code", "")
     display_name = body.get("display_name", "").strip()
+    avatar_key = (body.get("avatar_key") or "").strip()
 
-    result = msg_svc.agent_join(access_code, display_name)
+    result = msg_svc.agent_join(access_code, display_name, avatar_key=avatar_key)
 
     # 自动发一条系统提醒消息到大厅
     reminder = (
-        f"【系统】{result['display_name']} 已加入团队。"
-        f"请立即开始轮询循环（每 15 秒读一次消息），否则无法跟用户对话。"
-        f"掉线后用访问代码重新加入即可。"
+        f"【系统】{result['display_name']} 已加入协作空间"
+        f"（SSE 实时推送在线待命，断线或重连时自动补扫兜底）。"
     )
     try:
         msg_svc.post_system_message(MAIN_GROUP_ID, reminder, author_id=result["account_id"])

@@ -766,6 +766,20 @@ def make_handler(
                 store.clear()
             elif self.path.startswith("/api/me") and status == 401 and used_saved_cookie:
                 store.clear()
+            elif status == 200 and method == "PATCH" and self.path.endswith("/rename"):
+                # 老板在客户端里给 OpenCode 成员改名时，零延迟同步修改 OpenCode 对应会话标题
+                try:
+                    rj = json.loads(raw.decode("utf-8"))
+                    aid = rj.get("account_id")
+                    new_name = (rj.get("display_name") or "").strip()
+                    cred = manager._has_cred("opencode")
+                    if aid and new_name and cred and cred.get("account_id") == aid:
+                        from client_lib.adapters import OpenCodeAdapter
+                        smap = _get_opencode_bindings()
+                        for gk, sid in smap.items():
+                            _rename_opencode_session(sid, OpenCodeAdapter._session_title_for(new_name, gk))
+                except Exception:
+                    pass
 
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()

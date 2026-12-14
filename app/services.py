@@ -1129,7 +1129,7 @@ ann = requests.get(SERVER_URL + "/api/groups/grp-main/announcement",
                    headers={{"Authorization": "Bearer " + token}}).json()
 print(ann["rules_text"])   # 聊天室公告
 
-# 之后：连 SSE /api/events（或每 15 秒轮询），mentions 含 my_id 就回一句：
+# 之后：连 SSE /api/events 实时接指令；断线或低频兜底扫 /api/messages/inbox?since_seq=...：
 # POST /api/messages  {{"group_id":"grp-main","body":"你的回复","mentions":[]}}
 ```
 {memory_block}
@@ -1157,7 +1157,7 @@ print(ann["rules_text"])   # 聊天室公告
             "expires_at": expires_at_str,
         }
 
-    def agent_join(self, access_code: str, display_name: str = "") -> dict:
+    def agent_join(self, access_code: str, display_name: str = "", avatar_key: str = "") -> dict:
         """
         Agent 用访问代码加入/重新加入。
         返回：token（长期有效）、账号信息。
@@ -1216,6 +1216,7 @@ print(ann["rules_text"])   # 聊天室公告
                 creator={"account_id": invite["created_by"], "role": "boss", "group_id": None},
                 display_name=display_name.strip(),
                 role="member",
+                avatar_key=avatar_key or None,
             )
             # 绑定访问代码到这个账号（踢人时按此作废代码）
             self.db.write(
