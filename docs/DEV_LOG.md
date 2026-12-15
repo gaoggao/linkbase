@@ -6,6 +6,30 @@
 
 ---
 
+## 2026-12-15（修复本地端绕代理慢/502断流导致 QQ 菜单不加载，并常显成员 ⋯ 按钮）
+
+### 背景
+1. 用户反馈本地控制台右侧/左下角成员列表中右键菜单与 `⋯` 按钮消失。
+2. 实测排查发现两个原因：
+   - **代理断流导致群成员接口 502**：`desktop_app.py` 走默认 Windows 系统代理（`127.0.0.1:2080`）访问香港服务器 `https://team.ruilvs.com` 每次耗时 4~7s 且触发 `SSL: UNEXPECTED_EOF_WHILE_READING`（502），导致 `/api/groups` 失败、成员栏空掉、右键菜单与 `⋯` 无法渲染；而直连香港节点仅需 **0.31s**。
+   - **视觉上 `⋯` 默然隐身**：`static/style.css` 原 `.member-more` 默认 `opacity: 0`（不悬停完全透明），易误以为按钮丢失；同时左栏 `1v1 私聊` 列表项未绑定右键菜单。
+
+### 改了什么
+1. `desktop_app.py`、`client.py`：
+   - 新增 `_open_upstream()` / `_open_url()`：优先走 `ProxyHandler({})` 直连香港节点，仅在直连网络不可达时回退系统代理，将本地代理延迟从 4~7s（伴随 502 断流）降至 0.3s 级且稳定不断线。
+2. `static/style.css`、`static/app.js`、`static/index.html`：
+   - `.member-more` 默认透明度由 `0` 改为 `0.72`（悬停高亮），成员名字右侧 `⋯` 随时清晰可见；
+   - `buildGroupDomItem()` 为左栏 `1v1 私聊` 项同步绑定 `contextmenu` QQ 右键菜单；`loadGroups()` 失败时 2 秒自动重试（防冷启偶发失败卡空）；更新 `?v=20261215c`。
+
+### 怎么验证（实测）
+- Python 直连对比实测：`direct` 耗时 `0.31s` vs `default(2080)` 耗时 `4.27s`。
+- `node --check`、`py_compile`、`test_local_client.py`、`test_v2_features.py`、`test_desktop_app.py` 全绿；重启本地 `desktop_app.py --tray-only` 后实测 `http://127.0.0.1:18787/api/groups` 毫秒级返回成员与分组列表。
+
+### 影响范围
+本地桌面端反代与客户端通道性能、前端成员操作栏与私聊右键菜单交互。
+
+---
+
 ## 2026-12-15（修复切组串群竞态、SSE 实时在线状态与 Markdown 列表兼容）
 
 ### 背景

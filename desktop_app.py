@@ -577,7 +577,7 @@ class InboxWatcher:
             try:
                 url = f"{self.server_url}/api/messages/inbox?since_seq={self._last_seq}&limit=20"
                 req = urllib.request.Request(url, headers={"Cookie": cookie})
-                with _PROXY_OPENER.open(req, timeout=8.0) as resp:
+                with _open_upstream(req, timeout=8.0) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 max_seq = int(data.get("max_seq") or 0)
                 if not self._initialized:
@@ -608,7 +608,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_PROXY_OPENER = urllib.request.build_opener(_NoRedirect)
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+_SYS_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open_upstream(req: urllib.request.Request, timeout: float = 30.0):
+    """直连香港服务端（0.3s）；仅在直连网络层不可达时回退系统代理，避免绕代理慢/断连。"""
+    try:
+        return _DIRECT_OPENER.open(req, timeout=timeout)
+    except urllib.error.HTTPError:
+        raise
+    except Exception:
+        if urllib.request.getproxies():
+            return _SYS_OPENER.open(req, timeout=timeout)
+        raise
 
 
 def make_handler(
@@ -688,7 +701,7 @@ def make_handler(
             if self.path.startswith("/api/events"):
                 req = urllib.request.Request(target, headers=headers, method=method)
                 try:
-                    resp = _PROXY_OPENER.open(req, timeout=90.0)
+                    resp = _open_upstream(req, timeout=90.0)
                     self.send_response(resp.status)
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control", "no-cache")
@@ -705,7 +718,7 @@ def make_handler(
 
             req = urllib.request.Request(target, data=body, headers=headers, method=method)
             try:
-                resp = _PROXY_OPENER.open(req, timeout=30.0)
+                resp = _open_upstream(req, timeout=30.0)
                 status = resp.status
                 resp_headers = resp.headers
                 raw = resp.read()

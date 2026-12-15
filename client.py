@@ -61,13 +61,28 @@ def save_json(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_SYS_OPENER = urllib.request.build_opener()
+
+
+def _open_url(req: urllib.request.Request, timeout: float = 20.0):
+    try:
+        return _DIRECT_OPENER.open(req, timeout=timeout)
+    except urllib.error.HTTPError:
+        raise
+    except Exception:
+        if urllib.request.getproxies():
+            return _SYS_OPENER.open(req, timeout=timeout)
+        raise
+
+
 def api(server: str, method: str, path: str, token: str = "", body: dict | None = None) -> dict:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(server.rstrip("/") + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with _open_url(req, timeout=20.0) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -76,7 +91,7 @@ def sse_connect(server: str, token: str):
     req.add_header("Authorization", "Bearer " + token)
     req.add_header("Accept", "text/event-stream")
     req.add_header("Cache-Control", "no-cache")
-    return urllib.request.urlopen(req, timeout=45)
+    return _open_url(req, timeout=45.0)
 
 
 def notify(title: str, text: str) -> None:

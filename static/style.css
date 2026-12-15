@@ -80,9 +80,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helv
 .member-avatar-sm { width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0; background: #e8eef6; position: relative; overflow: visible; }
 .member-avatar-sm .avatar-img { border-radius: 50%; }
 .online-dot { position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; border: 1.5px solid #fff; }
-.member-more { background: none; color: #8c96a4; border: none; font-size: 14px; line-height: 1; cursor: pointer; padding: 2px 4px; flex-shrink: 0; border-radius: 4px; opacity: 0; transition: opacity 0.12s; }
-.member-item:hover .member-more { opacity: 1; }
-.member-more:hover { background: #e2e8f0; color: #222; }
+.member-more { background: none; color: #64748b; border: none; font-size: 14px; line-height: 1; cursor: pointer; padding: 2px 5px; flex-shrink: 0; border-radius: 4px; opacity: 0.72; transition: opacity 0.12s, background 0.12s; }
+.member-item:hover .member-more { opacity: 1; color: #1677ff; }
+.member-more:hover { background: #e2e8f0; color: #0958d9; }
 .sidebar-footer { padding: 12px; border-top: 1px solid #e0e0e0; display: flex; flex-direction: column; gap: 8px; }
 
 /* 内容区 */

@@ -507,6 +507,9 @@ async function loadGroups() {
     }
   } catch (e) {
     console.error('loadGroups failed:', e);
+    if (!groups || groups.length === 0) {
+      setTimeout(() => loadGroups(), 2000);
+    }
   }
 }
 
@@ -543,6 +546,20 @@ function buildGroupDomItem(g, isBoss) {
         '<div class="group-name">' + escapeHtml(g.name) + ' <span class="dm-pill">私聊</span>' + unreadDot + '</div>' +
         '<div class="group-meta">' + (peerOnline ? '在线 · 1 对 1' : '离线 · 1 对 1') + '</div>' +
       '</div>';
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const memList = g.members || [];
+      const peer = memList.find(m => m.account_id === g.dm_peer_id) || {
+        account_id: g.dm_peer_id,
+        display_name: g.name,
+        avatar_key: g.dm_peer_avatar_key || 'agent',
+        avatar_url: avatarUrl,
+        role: 'member',
+        state: g.dm_peer_state || 'active',
+      };
+      if (peer.account_id) openQQContextMenu(e, peer);
+    });
   } else {
     const iconText = g.group_id === 'grp-main' ? '🏠' : '📁';
     item.innerHTML =
